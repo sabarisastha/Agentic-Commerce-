@@ -16,7 +16,7 @@ Nexus is a next-generation AI shopping assistant that goes beyond simple chatbot
 
 ### 🛡️ Ironclad Trust Boundaries & Security
 - **Backend State Machine Guardrails**: The LLM cannot arbitrarily call payment functions. The backend enforces strict transitions: `CART_BUILDING → AWAITING_USER_APPROVAL → AUTHORIZED → PAYMENT_CREATED → PAYMENT_CAPTURED`.
-- **Explicit, State-Machine-Only Authorization**: Every checkout requires an explicit in-chat approval step (review order → confirm → approve) before `create_payment` is even attempted. *Note: an earlier iteration used WebAuthn/biometric approval; it was removed in favor of this state-machine-only gate, since the real security guarantee was always the explicit, logged approval step — not the biometric hardware, which isn't universally available on demo/judging machines.*
+- **Explicit Confirmation Token + State-Machine Gate**: Every checkout requires an explicit in-chat approval step (review order → confirm → approve). Confirming calls `POST /auth/:sessionId/fallback-verify` to issue a single-use 90-second confirmation token, which `POST /session/:sessionId/authorize` validates before transitioning the order to `AUTHORIZED` (unused WebAuthn dependencies/routes were removed for simplicity).
 - **Visible Security Interventions**: If the AI attempts an unauthorized action (creating a payment out of order, adding out-of-stock items, a price mismatch), the backend blocks it and logs a real-time intervention directly to the Agent Trace panel and audit trail.
 - **Idempotent Checkouts**: Razorpay orders are linked to session state via a unique idempotency key per authorization — verified to prevent duplicate charges even under repeated/glitched calls.
 - **Signature-Verified Payments**: Razorpay success callbacks are verified server-side via HMAC SHA-256 before any order is marked captured. Tampered signatures are rejected — tested.
@@ -30,11 +30,29 @@ Nexus is a next-generation AI shopping assistant that goes beyond simple chatbot
 
 ## 🛠️ Technical Architecture
 
-### Backend (Node.js / Express / SQLite)
-- **Agent Loop**: Tool-calling loop against Groq's free-tier API for high-speed, zero-cost reasoning. *(Model string in use: verify against `.env` before submission — confirm exact Groq model name here.)*
-- **Tool Executor**: Intercepts LLM tool calls (`search_products`, `add_to_cart`, `get_cross_sell`, `request_payment_authorization`, `create_payment`, etc.) and routes them through local business logic and security validation — the LLM never touches the database or payment API directly.
+### Backend (Node.js / Express 5 / SQLite — MVC + Service Layer)
+Request flow: **`route → controller → service → model → database`** (`src/app.js` wires routes, 404 handler, and centralized error middleware so unhandled errors never crash the server).
+
+```text
+backend/
+├── src/
+│   ├── config/          # Environment loading (environment.js) & SQLite setup/seeding (database.js)
+│   ├── middleware/      # validateSession, 404 notFound, centralized errorHandler
+│   ├── routes/          # Express endpoints (/chat, /session, /auth, /merchant)
+│   ├── controllers/     # HTTP request parsing & response formatting
+│   ├── services/        # Business logic (catalog, cart, order, payment, auth, merchant, agent/)
+│   ├── models/          # Parameterized SQLite queries (product, cart, order, session, audit, conversation)
+│   ├── utils/           # AppError class & safe SSE stream manager
+│   ├── app.js           # Express application wiring
+│   └── server.js        # Server startup & process safety handlers
+└── tests/               # Built-in Node test suite (`npm test`)
+```
+
+- **Why `sessionId` Is Managed**: Because shoppers don't need to sign up or log in, the frontend stores a `sessionId` in `localStorage`. The backend uses `sessionId` to isolate each shopper's cart, conversation history, checkout state machine (`Session`), orders, audit trail, and live SSE stream.
+- **Agent Loop**: Tool-calling loop against Groq (`qwen/qwen3.8-27b` by default) with IPv4-first DNS ordering, 30s request timeouts, automatic retries on rate limits/transient timeouts, and a max-iteration guard.
+- **Tool Executor**: Intercepts LLM tool calls (`search_products`, `add_to_cart`, `get_cross_sell`, `request_payment_authorization`, `create_payment`, etc.) and routes them through services — the LLM never touches the database or payment API directly.
 - **Server-Sent Events (SSE)**: Streams real-time agent reasoning, UI blocks (product carousels, cart summaries, auth cards), and trust-boundary interventions directly to the frontend.
-- **Razorpay Integration**: Idempotent `orders.create`, real Checkout invocation, and HMAC SHA-256 signature verification on capture.
+- **Razorpay Integration**: Idempotent `orders.create`, real Checkout invocation, and timing-safe HMAC SHA-256 signature verification on capture.
 
 ### Frontend (React / Vite / Tailwind)
 - **Dynamic Rendered UI**: The chat stream mounts rich components (product carousels, cart summaries, authorization cards) from typed SSE events — not parsed text.
@@ -54,9 +72,15 @@ Nexus is a next-generation AI shopping assistant that goes beyond simple chatbot
 cd backend
 npm install
 # Create a .env file based on .env.example with RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, GROQ_API_KEY
-node server.js
+npm start
 ```
 *The backend runs on http://localhost:3001 and auto-initializes the SQLite catalog database.*
+
+Run the automated backend test suite:
+```bash
+cd backend
+npm test
+```
 
 ### 2. Frontend Setup
 ```bash
