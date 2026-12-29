@@ -4,7 +4,6 @@ const crypto = require('crypto');
 const express = require('express');
 const environment = require('../../src/config/environment');
 const errorHandler = require('../../src/middleware/errorHandler');
-const authService = require('../../src/services/auth.service');
 const cartService = require('../../src/services/cart.service');
 const orderService = require('../../src/services/order.service');
 const paymentService = require('../../src/services/payment.service');
@@ -25,8 +24,7 @@ function signOrder(orderId, paymentId) {
 
 function authorizeSession(sessionId) {
   orderService.requestPaymentAuthorization(sessionId);
-  const token = authService.issueConfirmationToken(sessionId, true);
-  orderService.authorizeOrder(sessionId, { approved: true, passkeyToken: token });
+  orderService.authorizeOrder(sessionId, { approved: true });
 }
 
 describe('Payments Service & Verify Endpoint', () => {
@@ -37,7 +35,6 @@ describe('Payments Service & Verify Endpoint', () => {
 
   beforeEach(() => {
     db = setupTestDb(PRODUCTS);
-    authService.clearTokens();
     originalRunAgent = agentService.runAgent;
     originalSimulate = process.env.SIMULATE_FAILURE;
     delete process.env.SIMULATE_FAILURE;
@@ -55,7 +52,6 @@ describe('Payments Service & Verify Endpoint', () => {
 
   afterEach(() => {
     agentService.runAgent = originalRunAgent;
-    authService.clearTokens();
     if (originalSimulate === undefined) delete process.env.SIMULATE_FAILURE;
     else process.env.SIMULATE_FAILURE = originalSimulate;
     teardownTestDb(db);

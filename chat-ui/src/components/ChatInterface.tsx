@@ -130,9 +130,8 @@ export function ChatInterface() {
                       cart={msg.cart || []}
                       total={msg.total || 0}
                       status={msg.authStatus || 'pending'}
-                      sessionId={sessionId}
-                      onAction={(action, payload) =>
-                        handleAction(action, { ...payload, messageId: msg.id })
+                      onAction={(action) =>
+                        handleAction(action, { messageId: msg.id })
                       }
                     />
                   )}

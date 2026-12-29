@@ -177,7 +177,7 @@ export function useChatSimulation() {
 
   const handleAction = useCallback(async (
     actionType: string,
-    payload?: { messageId?: string; passkeyToken?: string }
+    payload?: { messageId?: string }
   ) => {
     if (actionType === 'approve_auth') {
       setIsTyping(true);
@@ -186,7 +186,7 @@ export function useChatSimulation() {
         await fetch(`http://localhost:3001/session/${sessionIdRef.current}/authorize`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ approved: true, passkey_token: payload?.passkeyToken })
+          body: JSON.stringify({ approved: true })
         });
       } catch (e) {
         console.error(e);

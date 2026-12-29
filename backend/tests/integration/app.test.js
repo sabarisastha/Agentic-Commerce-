@@ -6,7 +6,6 @@ const environment = require('../../src/config/environment');
 const cartService = require('../../src/services/cart.service');
 const orderService = require('../../src/services/order.service');
 const paymentService = require('../../src/services/payment.service');
-const authService = require('../../src/services/auth.service');
 const agentService = require('../../src/services/agent/agent.service');
 const { setupTestDb, teardownTestDb } = require('../helpers/testDb');
 
@@ -20,7 +19,6 @@ describe('Full App Integration (src/app.js)', () => {
 
   beforeEach(() => {
     db = setupTestDb(PRODUCTS);
-    authService.clearTokens();
     originalRunAgent = agentService.runAgent;
     agentService.runAgent = async () => {};
     paymentService.setRazorpayClient({
@@ -32,12 +30,11 @@ describe('Full App Integration (src/app.js)', () => {
 
   afterEach(() => {
     agentService.runAgent = originalRunAgent;
-    authService.clearTokens();
     teardownTestDb(db);
     db = null;
   });
 
-  it('serves /health, checkout flow with real token enforcement, and clean 400/404 handling', async () => {
+  it('serves /health, checkout flow, and clean 400/404 handling', async () => {
     const server = app.listen(0);
     const { port } = server.address();
     const base = `http://127.0.0.1:${port}`;
@@ -55,27 +52,10 @@ describe('Full App Integration (src/app.js)', () => {
 
       orderService.requestPaymentAuthorization(sid);
 
-      // Approving without calling /auth/:id/fallback-verify is blocked (401)
-      const unauthApprove = await fetch(`${base}/session/${sid}/authorize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
-      });
-      assert.equal(unauthApprove.status, 401);
-
-      // Issue confirmation token and authorize cleanly
-      const fallbackRes = await fetch(`${base}/auth/${sid}/fallback-verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmed: true }),
-      });
-      const { token } = await fallbackRes.json();
-      assert.ok(token);
-
       const authRes = await fetch(`${base}/session/${sid}/authorize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true, passkey_token: token }),
+        body: JSON.stringify({ approved: true }),
       });
       assert.equal(authRes.status, 200);
       assert.equal((await authRes.json()).state, 'AUTHORIZED');

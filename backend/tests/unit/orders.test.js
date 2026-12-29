@@ -2,7 +2,6 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
 const errorHandler = require('../../src/middleware/errorHandler');
-const authService = require('../../src/services/auth.service');
 const cartService = require('../../src/services/cart.service');
 const orderService = require('../../src/services/order.service');
 const orderModel = require('../../src/models/order.model');
@@ -22,13 +21,11 @@ describe('Orders Service & Session Routes', () => {
 
   beforeEach(() => {
     db = setupTestDb(PRODUCTS);
-    authService.clearTokens();
     originalRunAgent = agentService.runAgent;
   });
 
   afterEach(() => {
     agentService.runAgent = originalRunAgent;
-    authService.clearTokens();
     teardownTestDb(db);
     db = null;
   });
@@ -71,18 +68,11 @@ describe('Orders Service & Session Routes', () => {
     assert.equal(authRes.total, 4000);
   });
 
-  it('requires a valid confirmation token when approving order and supports retry after failure', () => {
+  it('approves or cancels order and supports retry after failure', () => {
     cartService.addToCart('s1', 'P1', 1);
     orderService.requestPaymentAuthorization('s1');
 
-    // Missing or invalid token is rejected with 401
-    assert.throws(
-      () => orderService.authorizeOrder('s1', { approved: true, passkeyToken: 'fake-token' }),
-      (err) => err.statusCode === 401 && err.code === 'UNAUTHORIZED'
-    );
-
-    const token = authService.issueConfirmationToken('s1', true);
-    const approved = orderService.authorizeOrder('s1', { approved: true, passkeyToken: token });
+    const approved = orderService.authorizeOrder('s1', { approved: true });
     assert.equal(approved.state, 'AUTHORIZED');
 
     orderService.transition('s1', 'PAYMENT_CREATED');
@@ -158,11 +148,10 @@ describe('Orders Service & Session Routes', () => {
       assert.equal(badAuthRes.status, 400);
 
       orderService.requestPaymentAuthorization('s-http');
-      const token = authService.issueConfirmationToken('s-http', true);
       const authRes = await fetch(`http://127.0.0.1:${port}/session/s-http/authorize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true, passkey_token: token }),
+        body: JSON.stringify({ approved: true }),
       });
       assert.equal(authRes.status, 200);
       assert.deepEqual(await authRes.json(), { success: true, state: 'AUTHORIZED' });

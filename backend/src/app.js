@@ -5,7 +5,6 @@ const errorHandler = require('./middleware/errorHandler');
 
 const chatRoutes = require('./routes/chat.routes');
 const sessionRoutes = require('./routes/session.routes');
-const authRoutes = require('./routes/auth.routes');
 const merchantRoutes = require('./routes/merchant.routes');
 
 const app = express();
@@ -16,7 +15,6 @@ app.use(express.json());
 // Route -> Controller -> Service -> Model
 app.use('/chat', chatRoutes);
 app.use('/session', sessionRoutes);
-app.use('/auth', authRoutes);
 app.use('/merchant', merchantRoutes);
 
 app.get('/health', (req, res) => {

@@ -33,12 +33,9 @@ function getOrders(req, res) {
 
 function authorize(req, res) {
   const { sessionId } = req.params;
-  const { approved, passkey_token } = req.body || {};
+  const { approved } = req.body || {};
 
-  const result = orderService.authorizeOrder(sessionId, {
-    approved,
-    passkeyToken: passkey_token,
-  });
+  const result = orderService.authorizeOrder(sessionId, { approved });
 
   const agentPrompt = result.approved
     ? 'User has approved the payment authorization. Please proceed with creating the payment.'

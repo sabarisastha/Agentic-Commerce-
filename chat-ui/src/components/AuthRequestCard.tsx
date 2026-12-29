@@ -1,43 +1,24 @@
 import { useState } from 'react';
 import type { CartItem } from '../types';
-import { ShieldCheck, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import { ShieldCheck, CheckCircle2, XCircle } from 'lucide-react';
 
 export function AuthRequestCard({
   cart,
   total,
   status,
-  onAction,
-  sessionId
+  onAction
 }: {
   messageId: string;
   cart: CartItem[];
   total: number;
   status: 'pending' | 'approved' | 'cancelled';
-  onAction: (action: 'approve_auth' | 'cancel_auth', payload?: { passkeyToken?: string }) => void;
-  sessionId: string;
+  onAction: (action: 'approve_auth' | 'cancel_auth') => void;
 }) {
-  const [approveState, setApproveState] = useState<'idle' | 'prompting' | 'verified' | 'error'>('idle');
   const [confirmed, setConfirmed] = useState(false);
 
-  const handleApprove = async () => {
+  const handleApprove = () => {
     if (!confirmed) return;
-    setApproveState('prompting');
-    try {
-      const res = await fetch(`http://localhost:3001/auth/${sessionId}/fallback-verify`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmed: true })
-      });
-      const data = await res.json();
-      if (data.token) {
-        setApproveState('verified');
-        setTimeout(() => onAction('approve_auth', { passkeyToken: data.token }), 400);
-      } else {
-        setApproveState('error');
-      }
-    } catch {
-      setApproveState('error');
-    }
+    onAction('approve_auth');
   };
 
   return (
@@ -87,13 +68,6 @@ export function AuthRequestCard({
 
       {status === 'pending' ? (
         <div className="flex flex-col space-y-3">
-
-          {approveState === 'error' && (
-            <div className="text-xs text-red-600 text-center bg-red-50 border border-red-200 rounded-lg p-2">
-              Something went wrong. Please try again.
-            </div>
-          )}
-
           <label className="flex items-start space-x-2 p-2 bg-slate-50 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-100 transition-colors">
             <input
               type="checkbox"
@@ -108,14 +82,10 @@ export function AuthRequestCard({
 
           <button
             onClick={handleApprove}
-            disabled={!confirmed || approveState === 'prompting' || approveState === 'verified'}
+            disabled={!confirmed}
             className="w-full py-3 bg-brand-blue text-white font-semibold rounded-xl hover:bg-brand-blue/90 transition-colors shadow-sm flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed"
           >
-            {approveState === 'prompting' && <Loader2 className="w-4 h-4 animate-spin" />}
-            {approveState === 'verified' && <CheckCircle2 className="w-4 h-4" />}
-            <span>
-              {approveState === 'verified' ? 'Verified!' : approveState === 'prompting' ? 'Processing...' : 'Approve Payment'}
-            </span>
+            <span>Approve Payment</span>
           </button>
 
           <button

@@ -16,7 +16,7 @@ Nexus is a next-generation AI shopping assistant that goes beyond simple chatbot
 
 ### 🛡️ Ironclad Trust Boundaries & Security
 - **Backend State Machine Guardrails**: The LLM cannot arbitrarily call payment functions. The backend enforces strict transitions: `CART_BUILDING → AWAITING_USER_APPROVAL → AUTHORIZED → PAYMENT_CREATED → PAYMENT_CAPTURED`.
-- **Explicit Confirmation Token + State-Machine Gate**: Every checkout requires an explicit in-chat approval step (review order → confirm → approve). Confirming calls `POST /auth/:sessionId/fallback-verify` to issue a single-use 90-second confirmation token, which `POST /session/:sessionId/authorize` validates before transitioning the order to `AUTHORIZED` (unused WebAuthn dependencies/routes were removed for simplicity).
+- **Explicit State-Machine Payment Gate**: Every checkout requires an explicit in-chat approval step (review order → confirm → approve) via `POST /session/:sessionId/authorize` before transitioning to `AUTHORIZED` and allowing `create_payment`. Separate user identity/passkey verification was removed so the flow stays simple and direct.
 - **Visible Security Interventions**: If the AI attempts an unauthorized action (creating a payment out of order, adding out-of-stock items, a price mismatch), the backend blocks it and logs a real-time intervention directly to the Agent Trace panel and audit trail.
 - **Idempotent Checkouts**: Razorpay orders are linked to session state via a unique idempotency key per authorization — verified to prevent duplicate charges even under repeated/glitched calls.
 - **Signature-Verified Payments**: Razorpay success callbacks are verified server-side via HMAC SHA-256 before any order is marked captured. Tampered signatures are rejected — tested.
@@ -38,9 +38,9 @@ backend/
 ├── src/
 │   ├── config/          # Environment loading (environment.js) & SQLite setup/seeding (database.js)
 │   ├── middleware/      # validateSession, 404 notFound, centralized errorHandler
-│   ├── routes/          # Express endpoints (/chat, /session, /auth, /merchant)
+│   ├── routes/          # Express endpoints (/chat, /session, /merchant)
 │   ├── controllers/     # HTTP request parsing & response formatting
-│   ├── services/        # Business logic (catalog, cart, order, payment, auth, merchant, agent/)
+│   ├── services/        # Business logic (catalog, cart, order, payment, merchant, agent/)
 │   ├── models/          # Parameterized SQLite queries (product, cart, order, session, audit, conversation)
 │   ├── utils/           # AppError class & safe SSE stream manager
 │   ├── app.js           # Express application wiring

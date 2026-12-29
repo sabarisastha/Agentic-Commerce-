@@ -9,7 +9,6 @@ const cartModel = require('../models/cart.model');
 const orderModel = require('../models/order.model');
 const catalogService = require('./catalog.service');
 const cartService = require('./cart.service');
-const authService = require('./auth.service');
 
 const ALLOWED_TRANSITIONS = {
   CART_BUILDING: ['AWAITING_USER_APPROVAL'],
@@ -139,7 +138,7 @@ function retryPayment(sessionId) {
   };
 }
 
-function authorizeOrder(sessionId, { approved, passkeyToken }) {
+function authorizeOrder(sessionId, { approved }) {
   requireSessionId(sessionId);
   if (typeof approved !== 'boolean') {
     throw new AppError('approved must be a boolean', 400, 'VALIDATION_ERROR');
@@ -151,16 +150,8 @@ function authorizeOrder(sessionId, { approved, passkeyToken }) {
   }
 
   if (approved) {
-    const tokenValid = authService.validateToken(sessionId, passkeyToken);
-    if (!tokenValid) {
-      throw new AppError('Valid payment authorization token is required', 401, 'UNAUTHORIZED');
-    }
-
     transition(sessionId, 'AUTHORIZED');
-    auditModel.logEvent(sessionId, 'user_authorization', {
-      approved: true,
-      token_verified: true,
-    });
+    auditModel.logEvent(sessionId, 'user_authorization', { approved: true });
     emitEvent(sessionId, 'auth_request', { status: 'approved' });
   } else {
     transition(sessionId, 'CANCELLED');
