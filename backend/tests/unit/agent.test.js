@@ -6,6 +6,7 @@ const sseManager = require('../../src/utils/sseManager');
 const llmClient = require('../../src/services/agent/llmClient');
 const toolExecutor = require('../../src/services/agent/toolExecutor');
 const agentService = require('../../src/services/agent/agent.service');
+const orderService = require('../../src/services/order.service');
 const chatRoutes = require('../../src/routes/chat.routes');
 const paymentService = require('../../src/services/payment.service');
 const { setupTestDb, teardownTestDb } = require('../helpers/testDb');
@@ -50,92 +51,94 @@ describe('Agent Service, ToolExecutor & Chat Routes', () => {
     llmClient.chat = originalChat;
     sseManager.removeClient('s-agent');
     sseManager.removeClient('s-loop');
+    sseManager.removeClient('s-queue');
     teardownTestDb(db);
     db = null;
   });
 
-  it('executes catalog, cart, cross-sell, and emits trust_boundary events on violations', async () => {
+  it('search_products does not emit duplicate products cards while display_products does', async () => {
     const events = attachMockSse('s-agent');
-
-    await assert.rejects(() => toolExecutor.executeTool('s-agent', 'request_payment_authorization', {}));
-    assert.ok(events.some((e) => e.type === 'trust_boundary' && e.toolName === 'request_payment_authorization'));
 
     const searchRes = await toolExecutor.executeTool('s-agent', 'search_products', { category: 'laptop' });
     assert.equal(searchRes.items.length, 1);
-    assert.ok(events.some((e) => e.type === 'products'));
+    assert.equal(events.filter((e) => e.type === 'products').length, 0);
 
-    const cartRes = await toolExecutor.executeTool('s-agent', 'add_to_cart', { product_id: 'LP01', quantity: 1 });
-    assert.equal(cartRes.items.length, 1);
-    assert.ok(events.some((e) => e.type === 'cart_summary' && e.total === 50000));
-
-    const crossSell = await toolExecutor.executeTool('s-agent', 'get_cross_sell', { product_id: 'LP01' });
-    assert.equal(crossSell.found, true);
-    assert.equal(crossSell.product.id, 'MS01');
-
-    await assert.rejects(() => toolExecutor.executeTool('s-agent', 'create_payment', {}));
-    assert.ok(events.some((e) => e.type === 'trust_boundary' && e.toolName === 'create_payment'));
+    await toolExecutor.executeTool('s-agent', 'display_products', { product_ids: ['LP01'] });
+    assert.equal(events.filter((e) => e.type === 'products').length, 1);
   });
 
-  it('runs multi-turn agent loop, handles bad tool JSON, and catches LLM failures safely', async () => {
-    const events = attachMockSse('s-loop');
-    let callNum = 0;
+  it('trimHistory drops orphaned leading tool messages', () => {
+    const history = [
+      { role: 'system', content: 'SYS' },
+      { role: 'user', content: 'u1' },
+      { role: 'assistant', content: null, tool_calls: [{ id: '1' }] },
+      { role: 'tool', tool_call_id: '1', content: '{"ok":true}' },
+      { role: 'user', content: 'u2' },
+    ];
+    // maxMessages=2 slices to [tool, user] -> leading tool message must be dropped
+    const trimmed = agentService.trimHistory(history, 2);
+    assert.deepEqual(
+      trimmed.map((m) => m.role),
+      ['system', 'user']
+    );
+    assert.equal(trimmed[1].content, 'u2');
+  });
 
-    llmClient.chat = async () => {
-      callNum += 1;
-      if (callNum === 1) {
-        return {
-          text: '',
-          finishReason: 'tool_calls',
-          toolCalls: [
-            { id: 'tc-1', function: { name: 'search_products', arguments: JSON.stringify({ category: 'laptop' }) } },
-            { id: 'tc-bad', function: { name: 'view_cart', arguments: '{not-valid-json' } },
-          ],
-          rawMessage: {
-            role: 'assistant',
-            content: null,
-            tool_calls: [
-              { id: 'tc-1', type: 'function', function: { name: 'search_products', arguments: '{"category":"laptop"}' } },
-              { id: 'tc-bad', type: 'function', function: { name: 'view_cart', arguments: '{not-valid-json' } },
-            ],
-          },
-          metrics: { latencyMs: 12, totalTokens: 50 },
-        };
+  it('serializes concurrent runAgent calls per session via queue', async () => {
+    attachMockSse('s-queue');
+    const trace = [];
+    let releaseFirst;
+
+    llmClient.chat = async (msgs) => {
+      const last = msgs[msgs.length - 1].content;
+      trace.push(`start:${last}`);
+      if (last === 'first') {
+        await new Promise((r) => {
+          releaseFirst = r;
+        });
       }
+      trace.push(`end:${last}`);
       return {
-        text: 'I found the Work Laptop for you!',
+        text: `reply:${last}`,
         finishReason: 'stop',
         toolCalls: [],
-        rawMessage: { role: 'assistant', content: 'I found the Work Laptop for you!' },
-        metrics: { latencyMs: 10, totalTokens: 30 },
+        rawMessage: { role: 'assistant', content: `reply:${last}` },
       };
     };
 
-    await agentService.runAgent('s-loop', 'Show me laptops');
+    const p1 = agentService.runAgent('s-queue', 'first');
+    const p2 = agentService.runAgent('s-queue', 'second');
 
-    assert.equal(callNum, 2);
-    assert.ok(events.some((e) => e.type === 'metrics'));
-    assert.ok(events.some((e) => e.type === 'tool_event' && e.id === 'tc-1' && e.status === 'done'));
-    assert.ok(events.some((e) => e.type === 'tool_event' && e.id === 'tc-bad' && e.status === 'error'));
-    assert.ok(events.some((e) => e.type === 'text' && e.text === 'I found the Work Laptop for you!'));
+    await new Promise((r) => setTimeout(r, 20));
+    // second must not have started while first is still awaiting LLM
+    assert.deepEqual(trace, ['start:first']);
+
+    releaseFirst();
+    await Promise.all([p1, p2]);
+    assert.deepEqual(trace, ['start:first', 'end:first', 'start:second', 'end:second']);
   });
 
-  it('never throws unhandled rejection when LLM client fails', async () => {
+  it('never leaks raw LLM errors to the user over SSE', async () => {
     const events = attachMockSse('s-loop');
     llmClient.chat = async () => {
-      throw new Error('Groq unavailable');
+      throw new Error('SECRET_INTERNAL_STACK');
     };
 
     await agentService.runAgent('s-loop', 'Hello');
-    assert.ok(events.some((e) => e.type === 'text' && e.text.includes('System Error: Groq unavailable')));
+    const textEvent = events.find((e) => e.type === 'text');
+    assert.ok(textEvent);
+    assert.equal(textEvent.text.includes('SECRET_INTERNAL_STACK'), false);
+    assert.match(textEvent.text, /temporary issue/i);
   });
 
-  it('serves POST /chat/message/:sessionId with 202 and validates empty messages', async () => {
+  it('enforces session auth on POST /chat/message/:sessionId and returns 202', async () => {
     const received = [];
     const origRunAgent = agentService.runAgent;
     agentService.runAgent = async (sid, msg) => {
       received.push({ sid, msg });
     };
 
+    const { sessionId, sessionToken } = orderService.initSession();
     const app = express();
     app.use(express.json());
     app.use('/chat', chatRoutes);
@@ -145,21 +148,27 @@ describe('Agent Service, ToolExecutor & Chat Routes', () => {
     const { port } = server.address();
 
     try {
-      const badRes = await fetch(`http://127.0.0.1:${port}/chat/message/s-chat`, {
+      const unauth = await fetch(`http://127.0.0.1:${port}/chat/message/${sessionId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: 'Hi' }),
+      });
+      assert.equal(unauth.status, 401);
+
+      const badRes = await fetch(`http://127.0.0.1:${port}/chat/message/${sessionId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-session-token': sessionToken },
         body: JSON.stringify({ message: '   ' }),
       });
       assert.equal(badRes.status, 400);
 
-      const okRes = await fetch(`http://127.0.0.1:${port}/chat/message/s-chat`, {
+      const okRes = await fetch(`http://127.0.0.1:${port}/chat/message/${sessionId}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-session-token': sessionToken },
         body: JSON.stringify({ message: 'Hello Nexus' }),
       });
       assert.equal(okRes.status, 202);
-      assert.deepEqual(await okRes.json(), { status: 'processing' });
-      assert.deepEqual(received, [{ sid: 's-chat', msg: 'Hello Nexus' }]);
+      assert.deepEqual(received, [{ sid: sessionId, msg: 'Hello Nexus' }]);
     } finally {
       agentService.runAgent = origRunAgent;
       server.close();

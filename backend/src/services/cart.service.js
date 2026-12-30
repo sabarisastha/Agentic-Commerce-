@@ -73,12 +73,17 @@ function calculateTotal(sessionId) {
 
 function getCartSummary(sessionId) {
   const items = getCart(sessionId);
-  const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
-  const total = calculateTotal(sessionId);
+  const { total: rawSubtotal, itemCount } = cartModel.getTotalsRaw(sessionId);
+  const total = itemCount >= BUNDLE_MIN_ITEMS
+    ? Math.floor(rawSubtotal * BUNDLE_DISCOUNT_MULTIPLIER)
+    : rawSubtotal;
   const discountApplied = itemCount >= BUNDLE_MIN_ITEMS;
+  const discountAmount = discountApplied ? rawSubtotal - total : 0;
 
   return {
     items,
+    rawSubtotal,
+    discountAmount,
     total,
     itemCount,
     discountApplied,

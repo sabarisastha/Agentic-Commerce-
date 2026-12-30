@@ -7,7 +7,7 @@ function stream(req, res) {
   addClient(sessionId, res);
 
   req.on('close', () => {
-    removeClient(sessionId);
+    removeClient(sessionId, res);
   });
 }
 
@@ -19,7 +19,6 @@ function sendMessage(req, res) {
     throw new AppError('Message is required', 400, 'VALIDATION_ERROR');
   }
 
-  // Run agent loop in background; SSE manager pushes events to the client
   agentService.runAgent(sessionId, message.trim()).catch(console.error);
 
   res.status(202).json({ status: 'processing' });

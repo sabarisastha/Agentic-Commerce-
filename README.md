@@ -2,29 +2,29 @@
 
 > An autonomous, secure, and revenue-optimizing AI Commerce Assistant built for the Razorpay Buildathon 2026.
 
-Nexus is a next-generation AI shopping assistant that goes beyond simple chatbots. It operates on a strict **"LLM Proposes, Backend Disposes"** architecture — the AI drives the conversational UI, but a hardened backend state machine enforces strict cryptographic, stock, and payment trust boundaries. The AI can suggest anything; it cannot execute anything without passing through deterministic, tested backend guardrails.
+Nexus is an AI shopping assistant built on a **"LLM Proposes, Backend Disposes"** architecture — the AI drives the conversational UI, while the backend enforces state transitions, stock/price checks, session/approval tokens, and Razorpay HMAC SHA-256 verification.
 
 ---
 
 ## ✨ Key Features & Differentiators
 
 ### 🧠 Agentic Commerce & Negotiation
-- **Deterministic Multi-Factor Recommendation**: Product suggestions aren't hallucinated or ranked by LLM impression. The backend scores every result with a weighted formula: `w1*budgetFit + w2*useCaseMatch + w3*valueScore + w4*featureMatch + w5*avgRating`. The full breakdown is visible in the Agent Trace panel (see [proof](#-proof--live-app-screenshots) below).
-- **Proactive Alternatives**: If a strict constraint (e.g. "mobile under ₹20k") yields zero results, the backend autonomously broadens the search to entry-level alternatives instead of dead-ending the user.
-- **Smart Cross-Selling**: Context-aware accessory suggestions are visually offered — never auto-added — immediately after a primary product is added to cart.
-- **Bundle Discounting**: A 10% discount automatically applies at 3+ cart items, computed once and reused identically for both the on-screen total and the actual Razorpay charge amount.
+- **Deterministic 4-Factor Recommendation**: Product suggestions aren't ranked by LLM guesswork. The backend scores every result with a weighted formula: `0.30*budgetFit + 0.30*useCaseMatch + 0.25*valueScore + 0.15*avgRating`.
+- **Agent-Guided Alternatives**: When strict filters yield zero results, the system prompt instructs the agent to broaden criteria to find entry-level alternatives instead of dead-ending the user.
+- **Smart Cross-Selling**: Context-aware accessory suggestions are ranked by rating and price and offered visually — never auto-added — after a primary product is added to cart.
+- **Bundle Discounting**: A 10% discount automatically applies at 3+ cart items, shown with explicit subtotal/discount/total breakdown and reused identically for the Razorpay charge amount.
 
-### 🛡️ Ironclad Trust Boundaries & Security
-- **Backend State Machine Guardrails**: The LLM cannot arbitrarily call payment functions. The backend enforces strict transitions: `CART_BUILDING → AWAITING_USER_APPROVAL → AUTHORIZED → PAYMENT_CREATED → PAYMENT_CAPTURED`.
-- **Explicit State-Machine Payment Gate**: Every checkout requires an explicit in-chat approval step (review order → confirm → approve) via `POST /session/:sessionId/authorize` before transitioning to `AUTHORIZED` and allowing `create_payment`. Separate user identity/passkey verification was removed so the flow stays simple and direct.
-- **Visible Security Interventions**: If the AI attempts an unauthorized action (creating a payment out of order, adding out-of-stock items, a price mismatch), the backend blocks it and logs a real-time intervention directly to the Agent Trace panel and audit trail.
-- **Idempotent Checkouts**: Razorpay orders are linked to session state via a unique idempotency key per authorization — verified to prevent duplicate charges even under repeated/glitched calls.
-- **Signature-Verified Payments**: Razorpay success callbacks are verified server-side via HMAC SHA-256 before any order is marked captured. Tampered signatures are rejected — tested.
+### 🛡️ Trust Boundaries & Security
+- **Backend State Machine Guardrails**: The LLM cannot arbitrarily call payment functions. The backend enforces strict transitions (`CART_BUILDING → AWAITING_USER_APPROVAL → AUTHORIZED → PAYMENT_CREATED → PAYMENT_CAPTURED`), with recovery from cancelled or abandoned modals.
+- **Session & Amount-Bound Approval Gate**: Sessions receive server-issued `session_token`s, and every checkout requires an explicit in-chat approval step bound to a one-time `approval_token` and the exact `approved_total` stored on `Session`.
+- **Visible Security Interventions**: If the AI attempts an unauthorized action (creating a payment out of order, out-of-stock items, price/amount mismatch), the backend blocks it and logs a `trust_boundary_enforced` event to the Agent Trace panel and audit trail.
+- **Idempotent Checkout Keys**: Each checkout authorization generates a `checkout_key` (`idempotency_key`), reusing any pending Razorpay order created for that same authorization while rejecting concurrent `create_payment` calls per session.
+- **Signature-Verified Payments & Webhooks**: Razorpay payment callbacks (`POST /session/:id/verify-payment`) and webhooks (`POST /webhooks/razorpay`) are verified server-side via timing-safe HMAC SHA-256, reject replayed/non-latest order signatures, store `OrderItem` snapshots, and decrement `Product.stock` atomically.
 
-### 📊 Real-Time Merchant Analytics
-- **Live Database Sync**: A Merchant Insights dashboard aggregates live data from the Orders, Session, CartItem, and Audit Log tables.
-- **Agentic Conversion Funnel**: Active sessions → scored searches → cart additions → authorization requests → captured orders.
-- **Revenue Impact**: AI-assisted revenue, average order value, bundle uptake rate, security intervention count, and a ledger of recent captured transactions.
+### 📊 Merchant Analytics (`x-merchant-key` protected)
+- **Live Database Sync**: A Merchant Insights dashboard (protected by `MERCHANT_API_KEY`) aggregates data from `Orders`, `OrderItem`, `Session`, and `AuditLog`.
+- **Conversion Funnel**: Active sessions → scored searches → cart additions → authorization requests → user approvals → captured orders.
+- **Revenue & Safety Metrics**: Total captured revenue, average order value, bundle uptake rate (computed from captured `OrderItem`s), and `trust_boundary_enforced` intervention counts.
 
 ---
 
@@ -48,15 +48,16 @@ backend/
 └── tests/               # Built-in Node test suite (`npm test`)
 ```
 
-- **Why `sessionId` Is Managed**: Because shoppers don't need to sign up or log in, the frontend stores a `sessionId` in `localStorage`. The backend uses `sessionId` to isolate each shopper's cart, conversation history, checkout state machine (`Session`), orders, audit trail, and live SSE stream.
-- **Agent Loop**: Tool-calling loop against Groq (`qwen/qwen3.8-27b` by default) with IPv4-first DNS ordering, 30s request timeouts, automatic retries on rate limits/transient timeouts, and a max-iteration guard.
-- **Tool Executor**: Intercepts LLM tool calls (`search_products`, `add_to_cart`, `get_cross_sell`, `request_payment_authorization`, `create_payment`, etc.) and routes them through services — the LLM never touches the database or payment API directly.
-- **Server-Sent Events (SSE)**: Streams real-time agent reasoning, UI blocks (product carousels, cart summaries, auth cards), and trust-boundary interventions directly to the frontend.
-- **Razorpay Integration**: Idempotent `orders.create`, real Checkout invocation, and timing-safe HMAC SHA-256 signature verification on capture.
+- **Why `sessionId` & `sessionToken` Are Managed**: Shoppers don't need to sign up or log in; on startup the frontend calls `POST /session/init` to obtain a server-issued `sessionId` and `sessionToken` stored in `localStorage`. Every session route and SSE connection validates `sessionToken` (`x-session-token` or `?token=`) to isolate carts, chat history, checkout state, orders, and audit trails.
+- **Agent Loop**: Serialized per-session queue calling Groq (`qwen/qwen3.8-27b` by default) with IPv4-first DNS ordering, 30s request timeouts, automatic retries on rate limits/transient timeouts, leading-tool-message trimming, and friendly error handling.
+- **Tool Executor**: Intercepts LLM tool calls (`search_products`, `display_products`, `add_to_cart`, `get_cross_sell`, `request_payment_authorization`, `create_payment`, etc.) and routes them through services — the LLM never touches the database or payment API directly.
+- **Server-Sent Events (SSE)**: Streams real-time agent reasoning, UI blocks (product carousels, cart summaries, auth cards), and trust-boundary interventions directly to the frontend without cross-tab stream interference.
+- **Razorpay Integration**: Idempotent `orders.create` with `OrderItem` persistence, real Checkout invocation (including `payment.failed` capture), timing-safe HMAC SHA-256 verification + `POST /webhooks/razorpay`, and atomic stock decrement on capture.
 
 ### Frontend (React / Vite / Tailwind)
-- **Dynamic Rendered UI**: The chat stream mounts rich components (product carousels, cart summaries, authorization cards) from typed SSE events — not parsed text.
-- **Agent Trace / Thinking Panel**: A transparent live console exposing tool calls, scoring breakdowns, latency/token/cost stats, and security blocks in real time.
+- **Dynamic Rendered UI**: The chat stream mounts rich components (product carousels, cart summaries with discount breakdown, authorization cards) from typed SSE events and restores chat history on reload.
+- **XSS-Safe Markdown**: Model responses are parsed with `marked` and sanitized with `DOMPurify` before rendering.
+- **Agent Trace / Thinking Panel**: A transparent live console exposing tool calls, scoring breakdowns, latency/token stats, and security blocks in real time.
 
 ---
 
@@ -122,7 +123,7 @@ No payment proceeds without this explicit card: itemized total, a confirmation c
 
 ### 7. Full Agent Audit Trail
 ![Audit trail](./screenshots/07-audit-trail.png)
-Every tool call, tool result, and state transition for the session, timestamped — including the exact `state_transition` from `CART_BUILDING → AWAITING_USER_APPROVAL → AUTHORIZED → PAYMENT_CREATED`, and the final `payment_verified` event with the real Razorpay order and payment IDs. This is the explainability artifact: nothing in this trail is inferred or reconstructed after the fact — it's the literal log of what happened.
+*(Historical screenshot from an earlier buildathon capture showing the audit trail timeline, including an older passkey flag that was later replaced by the direct approval token flow.)* Every tool call, tool result, state transition, and payment verification event is timestamped and inspectable in the Audit Trail modal.
 
 ### 8. Real Razorpay Test-Mode Checkout
 ![Razorpay checkout](./screenshots/08-razorpay-checkout.png)
@@ -130,7 +131,7 @@ The actual Razorpay Checkout overlay — test mode clearly flagged — confirmin
 
 ### 9. Merchant Revenue & Conversion Dashboard
 ![Merchant dashboard](./screenshots/09-merchant-dashboard.png)
-Real-time metrics aggregated directly from the Orders, State Machine, and Audit Trail — AI-assisted revenue, average order value, bundle uptake, and a live security intervention count (**12 interventions, zero unauthorized bypasses**) — reframing the product from "shopping chatbot" to a measurable merchant revenue tool.
+*(Historical screenshot from an earlier buildathon capture; the current implementation computes bundle uptake and top products from captured `OrderItem`s, counts only `trust_boundary_enforced` events, and labels total captured revenue accurately.)* Real-time metrics aggregated from `Orders`, `OrderItem`, `Session`, and `AuditLog`.
 
 ### 10. Razorpay Dashboard — Independent Cross-Verification
 ![Razorpay dashboard proof](./screenshots/10-razorpay-dashboard-proof.png)

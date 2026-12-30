@@ -47,12 +47,15 @@ export type Message = {
   products?: Product[];
   cart?: CartItem[];
   total?: number;
+  rawSubtotal?: number;
+  discountAmount?: number;
+  discountApplied?: boolean;
   paymentStatus?: 'success' | 'failure' | 'pending_capture';
   paymentAmount?: number;
   paymentReason?: string;
   orderRef?: string;
   authStatus?: 'pending' | 'approved' | 'cancelled';
-  passkeyToken?: string;
+  approvalToken?: string;
 };
 
 export type Order = {

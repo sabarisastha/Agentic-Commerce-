@@ -7,7 +7,13 @@ const paymentService = require('../payment.service');
 
 function buildCartResponse(sessionId) {
   const summary = cartService.getCartSummary(sessionId);
-  emitEvent(sessionId, 'cart_summary', { cart: summary.items, total: summary.total });
+  emitEvent(sessionId, 'cart_summary', {
+    cart: summary.items,
+    total: summary.total,
+    rawSubtotal: summary.rawSubtotal,
+    discountAmount: summary.discountAmount,
+    discountApplied: summary.discountApplied,
+  });
   return { items: summary.items, discount_status: summary.discount_status };
 }
 
@@ -27,6 +33,9 @@ function getTrustBoundaryMessage(toolName, error) {
   if (code === 'PRICE_ERROR' || msg.includes('PRICE_ERROR')) {
     return `🛡 Backend blocked: Price integrity protection triggered (${msg.replace('PRICE_ERROR: ', '')})`;
   }
+  if (code === 'AMOUNT_MISMATCH') {
+    return '🛡 Backend blocked: Cart total changed after payment approval.';
+  }
   if (code === 'EMPTY_CART' || msg.includes('Cart is empty')) {
     return '🛡 Backend blocked: Payment authorization rejected because Cart is empty.';
   }
@@ -38,10 +47,9 @@ async function runToolHandler(sessionId, toolName, input = {}) {
     case 'search_products': {
       const searchRes = catalogService.searchProducts(input);
       if (searchRes.items && searchRes.items.length > 0) {
-        emitEvent(sessionId, 'products', { products: searchRes.items });
         if (searchRes.meta?.filtered_by_constraints > 0) {
           emitEvent(sessionId, 'status', {
-            label: `🛡 Backend filtered: ${searchRes.meta.filtered_by_constraints} result(s) excluded (price/spec constraint)`,
+            label: `🛡 Backend filtered: ${searchRes.meta.filtered_by_constraints} result(s) excluded (keyword constraint)`,
             done: true,
           });
         }
@@ -106,7 +114,7 @@ async function runToolHandler(sessionId, toolName, input = {}) {
     }
 
     case 'check_payment_status':
-      return paymentService.checkPaymentStatus(input.order_id);
+      return paymentService.checkPaymentStatus(sessionId, input.order_id);
 
     case 'retry_payment':
       return orderService.retryPayment(sessionId);

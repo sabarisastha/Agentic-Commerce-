@@ -1,5 +1,6 @@
 import { useRef, useEffect, useState } from 'react';
 import { Send, ShieldCheck, FileText, RefreshCw, BarChart2 } from 'lucide-react';
+import { API_BASE_URL } from '../config';
 import { useChatSimulation } from '../hooks/useChatSimulation';
 import { MessageBubble } from './MessageBubble';
 import { ProductCarousel } from './ProductCarousel';
@@ -12,7 +13,7 @@ import { AuditTrailModal } from './AuditTrailModal';
 import { MerchantDashboardModal } from './MerchantDashboardModal';
 
 export function ChatInterface() {
-  const { messages, agentEvents, isTyping, sendMessage, handleAction, sessionId, mockScriptOptions, orderRefreshTrigger } =
+  const { messages, agentEvents, isTyping, sendMessage, handleAction, sessionId, sessionToken, mockScriptOptions, orderRefreshTrigger } =
     useChatSimulation();
   const [input, setInput] = useState('');
   const [showAudit, setShowAudit] = useState(false);
@@ -35,17 +36,22 @@ export function ChatInterface() {
     if (!confirm('Start a new session? This will clear your current cart and chat history.')) return;
     setResetting(true);
     try {
-      await fetch(`http://localhost:3001/session/${sessionId}/reset`, { method: 'POST' });
+      if (sessionId && sessionToken) {
+        await fetch(`${API_BASE_URL}/session/${sessionId}/reset`, {
+          method: 'POST',
+          headers: { 'x-session-token': sessionToken },
+        });
+      }
     } catch (_) {}
-    // Clear local session ID so a brand new one is generated on reload
     localStorage.removeItem('nexus_session_id');
+    localStorage.removeItem('nexus_session_token');
     window.location.reload();
   };
 
   return (
     <div className="flex h-screen bg-sky-50 overflow-hidden">
       {/* Left — Order History Sidebar (xl+ screens) */}
-      <OrderHistorySidebar sessionId={sessionId} refreshTrigger={orderRefreshTrigger} />
+      <OrderHistorySidebar sessionId={sessionId} sessionToken={sessionToken} refreshTrigger={orderRefreshTrigger} />
 
       {/* Center — Chat */}
       <div className="flex flex-col flex-1 min-w-0 sm:shadow-xl">
@@ -122,7 +128,13 @@ export function ChatInterface() {
                     />
                   )}
                   {msg.type === 'cart_summary' && (
-                    <CartSummary cart={msg.cart || []} total={msg.total || 0} />
+                    <CartSummary
+                      cart={msg.cart || []}
+                      total={msg.total || 0}
+                      rawSubtotal={msg.rawSubtotal}
+                      discountAmount={msg.discountAmount}
+                      discountApplied={msg.discountApplied}
+                    />
                   )}
                   {msg.type === 'auth_request' && (
                     <AuthRequestCard
@@ -131,7 +143,7 @@ export function ChatInterface() {
                       total={msg.total || 0}
                       status={msg.authStatus || 'pending'}
                       onAction={(action) =>
-                        handleAction(action, { messageId: msg.id })
+                        handleAction(action, { messageId: msg.id, approvalToken: msg.approvalToken })
                       }
                     />
                   )}
@@ -142,6 +154,7 @@ export function ChatInterface() {
                       paymentAmount={msg.paymentAmount}
                       reason={msg.paymentReason}
                       onVerify={(payload) => handleAction('verify_payment', payload)}
+                      onFailed={(payload) => handleAction('payment_failed', payload)}
                       onRetry={
                         msg.paymentStatus === 'failure'
                           ? () => sendMessage('Retry the payment')
@@ -217,7 +230,7 @@ export function ChatInterface() {
       <AgentThinkingPanel events={agentEvents} isActive={isTyping} />
 
       {/* Audit Trail Modal */}
-      {showAudit && <AuditTrailModal sessionId={sessionId} onClose={() => setShowAudit(false)} />}
+      {showAudit && <AuditTrailModal sessionId={sessionId} sessionToken={sessionToken} onClose={() => setShowAudit(false)} />}
       
       {/* Merchant Dashboard Modal */}
       <MerchantDashboardModal 

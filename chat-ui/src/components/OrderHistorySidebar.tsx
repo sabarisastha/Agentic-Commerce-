@@ -1,18 +1,21 @@
 import { useState, useEffect } from 'react';
 import { History, ChevronRight, Package, ShoppingBag } from 'lucide-react';
+import { API_BASE_URL } from '../config';
 import type { Order } from '../types';
 
-export function OrderHistorySidebar({ sessionId, refreshTrigger = 0 }: { sessionId: string; refreshTrigger?: number }) {
+export function OrderHistorySidebar({ sessionId, sessionToken, refreshTrigger = 0 }: { sessionId: string; sessionToken: string; refreshTrigger?: number }) {
   const [orders, setOrders] = useState<Order[]>([]);
   const [collapsed, setCollapsed] = useState(false);
 
   useEffect(() => {
-    if (!sessionId) return;
-    fetch(`http://localhost:3001/session/${sessionId}/orders`)
+    if (!sessionId || !sessionToken) return;
+    fetch(`${API_BASE_URL}/session/${sessionId}/orders`, {
+      headers: { 'x-session-token': sessionToken },
+    })
       .then(r => r.json())
       .then(data => setOrders(data.orders || []))
       .catch(() => {});
-  }, [sessionId, refreshTrigger]);
+  }, [sessionId, sessionToken, refreshTrigger]);
 
   const statusColor: Record<string, string> = {
     PAYMENT_CAPTURED: 'bg-green-100 text-green-700',

@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const environment = require('../config/environment');
 const { getDb } = require('../config/database');
 const AppError = require('../utils/appError');
@@ -26,14 +27,48 @@ function requireSessionId(sessionId) {
   }
 }
 
-function getState(sessionId) {
+function generateSecretToken() {
+  return crypto.randomBytes(24).toString('hex');
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function initSession(existingSessionId = null, existingToken = null) {
+  if (typeof existingSessionId === 'string' && existingSessionId.trim()) {
+    const existing = sessionModel.findById(existingSessionId.trim());
+    if (existing && existing.session_token && safeEqual(existingToken, existing.session_token)) {
+      return { sessionId: existing.id, sessionToken: existing.session_token };
+    }
+  }
+
+  const sessionId = `session_${crypto.randomUUID()}`;
+  const sessionToken = generateSecretToken();
+  sessionModel.create(sessionId, 'CART_BUILDING', sessionToken);
+  return { sessionId, sessionToken };
+}
+
+function ensureSession(sessionId) {
   requireSessionId(sessionId);
   const existing = sessionModel.findById(sessionId);
   if (!existing) {
-    sessionModel.create(sessionId, 'CART_BUILDING');
-    return 'CART_BUILDING';
+    const sessionToken = generateSecretToken();
+    return sessionModel.create(sessionId, 'CART_BUILDING', sessionToken);
   }
-  return existing.state;
+  if (!existing.session_token) {
+    const sessionToken = generateSecretToken();
+    sessionModel.updateSessionToken(sessionId, sessionToken);
+    return sessionModel.findById(sessionId);
+  }
+  return existing;
+}
+
+function getState(sessionId) {
+  return ensureSession(sessionId).state;
 }
 
 function transition(sessionId, toState) {
@@ -53,12 +88,13 @@ function transition(sessionId, toState) {
 }
 
 function resetSession(sessionId) {
-  requireSessionId(sessionId);
-  getState(sessionId);
+  ensureSession(sessionId);
 
   const runReset = getDb().transaction(() => {
+    orderModel.abandonPendingOrders(sessionId);
     cartModel.deleteBySession(sessionId);
     conversationModel.deleteBySessionId(sessionId);
+    sessionModel.clearApproval(sessionId);
     sessionModel.updateState(sessionId, 'CART_BUILDING');
   });
 
@@ -95,25 +131,62 @@ function validateCartForAuthorization(sessionId) {
   return cart;
 }
 
-function requestPaymentAuthorization(sessionId) {
-  const cart = validateCartForAuthorization(sessionId);
+function issueApprovalRequest(sessionId, fromState, cart, reason) {
   const total = cartService.calculateTotal(sessionId);
-  const currentState = getState(sessionId);
-  const newState = transition(sessionId, 'AWAITING_USER_APPROVAL');
+  const approvalToken = generateSecretToken();
+  const checkoutKey = crypto.randomUUID();
 
-  auditModel.logEvent(sessionId, 'state_transition', {
-    from: currentState,
-    to: newState,
-    reason: 'Requested payment auth',
+  if (fromState !== 'AWAITING_USER_APPROVAL') {
+    transition(sessionId, 'AWAITING_USER_APPROVAL');
+    auditModel.logEvent(sessionId, 'state_transition', {
+      from: fromState,
+      to: 'AWAITING_USER_APPROVAL',
+      reason,
+    });
+  }
+
+  sessionModel.updateApproval(sessionId, {
+    approvedTotal: total,
+    approvalToken,
+    checkoutKey,
   });
 
-  emitEvent(sessionId, 'auth_request', { items: cart, total, status: 'pending' });
+  emitEvent(sessionId, 'auth_request', {
+    items: cart,
+    total,
+    approvalToken,
+    status: 'pending',
+  });
 
   return {
     status: 'AWAITING_USER_APPROVAL',
     total,
+    approvalToken,
     message: 'Waiting for user to approve or deny via frontend UI.',
   };
+}
+
+function requestPaymentAuthorization(sessionId) {
+  let currentState = getState(sessionId);
+
+  // Recover from CANCELLED or abandoned Razorpay modal (PAYMENT_CREATED)
+  if (currentState === 'CANCELLED' || currentState === 'PAYMENT_CREATED') {
+    if (currentState === 'PAYMENT_CREATED') {
+      orderModel.abandonPendingOrders(sessionId);
+    }
+    transition(sessionId, 'CART_BUILDING');
+    sessionModel.clearApproval(sessionId);
+    currentState = 'CART_BUILDING';
+  }
+
+  const cart = validateCartForAuthorization(sessionId);
+
+  // Re-emit card if already awaiting approval (e.g. page reload or repeated checkout request)
+  if (currentState === 'AWAITING_USER_APPROVAL') {
+    return issueApprovalRequest(sessionId, 'AWAITING_USER_APPROVAL', cart, 'Re-emitted payment auth');
+  }
+
+  return issueApprovalRequest(sessionId, currentState, cart, 'Requested payment auth');
 }
 
 function retryPayment(sessionId) {
@@ -126,20 +199,13 @@ function retryPayment(sessionId) {
     );
   }
 
-  transition(sessionId, 'AWAITING_USER_APPROVAL');
-  const cart = cartService.getCart(sessionId);
-  const total = cartService.calculateTotal(sessionId);
-
-  emitEvent(sessionId, 'auth_request', { items: cart, total, status: 'pending' });
-
-  return {
-    status: 'AWAITING_USER_APPROVAL',
-    message: 'Ready for re-authorization. Waiting for user approval.',
-  };
+  // Always re-run stock and price validation before re-authorizing
+  const cart = validateCartForAuthorization(sessionId);
+  return issueApprovalRequest(sessionId, 'PAYMENT_FAILED', cart, 'Retrying failed payment');
 }
 
-function authorizeOrder(sessionId, { approved }) {
-  requireSessionId(sessionId);
+function authorizeOrder(sessionId, { approved, approvalToken }) {
+  ensureSession(sessionId);
   if (typeof approved !== 'boolean') {
     throw new AppError('approved must be a boolean', 400, 'VALIDATION_ERROR');
   }
@@ -149,11 +215,29 @@ function authorizeOrder(sessionId, { approved }) {
     throw new AppError(`Cannot authorize in state ${currentState}`, 400, 'STATE_ERROR');
   }
 
+  const session = sessionModel.findById(sessionId);
+
   if (approved) {
+    if (!session.approval_token || !safeEqual(approvalToken, session.approval_token)) {
+      throw new AppError('Valid one-time approval token is required', 401, 'UNAUTHORIZED');
+    }
+
+    const currentTotal = cartService.calculateTotal(sessionId);
+    if (session.approved_total === null || currentTotal !== session.approved_total) {
+      transition(sessionId, 'CANCELLED');
+      transition(sessionId, 'CART_BUILDING');
+      sessionModel.clearApproval(sessionId);
+      emitEvent(sessionId, 'auth_request', { status: 'cancelled' });
+      throw new AppError('Cart total changed after approval request. Please check out again.', 409, 'AMOUNT_MISMATCH');
+    }
+
+    // Consume one-time approval token while keeping approved_total & checkout_key for createPaymentOrder
+    sessionModel.clearApprovalToken(sessionId);
     transition(sessionId, 'AUTHORIZED');
     auditModel.logEvent(sessionId, 'user_authorization', { approved: true });
     emitEvent(sessionId, 'auth_request', { status: 'approved' });
   } else {
+    sessionModel.clearApproval(sessionId);
     transition(sessionId, 'CANCELLED');
     auditModel.logEvent(sessionId, 'user_authorization', { approved: false });
     emitEvent(sessionId, 'auth_request', { status: 'cancelled' });
@@ -166,17 +250,26 @@ function authorizeOrder(sessionId, { approved }) {
 }
 
 function getSessionHistory(sessionId) {
-  requireSessionId(sessionId);
+  const session = ensureSession(sessionId);
   const messages = conversationModel.findRawBySessionId(sessionId);
   const orders = orderModel.findBySessionId(sessionId);
   const cart = cartService.getCart(sessionId);
-  const sessionState = getState(sessionId);
+
+  let pendingAuth = null;
+  if (session.state === 'AWAITING_USER_APPROVAL' && cart.length > 0) {
+    pendingAuth = {
+      items: cart,
+      total: cartService.calculateTotal(sessionId),
+      approvalToken: session.approval_token,
+    };
+  }
 
   return {
     messages,
     orders,
     cart,
-    sessionState,
+    sessionState: session.state,
+    pendingAuth,
     hasHistory: messages.length > 0,
   };
 }
@@ -187,7 +280,9 @@ function getOrders(sessionId) {
 }
 
 function buildReceiptUrl(sessionId, razorpayOrderId) {
-  return `${environment.baseUrl}/session/${sessionId}/receipt/${razorpayOrderId}`;
+  const session = sessionModel.findById(sessionId);
+  const tokenQuery = session?.session_token ? `?token=${encodeURIComponent(session.session_token)}` : '';
+  return `${environment.baseUrl}/session/${sessionId}/receipt/${razorpayOrderId}${tokenQuery}`;
 }
 
 function getOrderHistoryForAgent(sessionId) {
@@ -211,6 +306,12 @@ function getReceiptText(sessionId, orderId) {
     throw new AppError('Order not found', 404, 'NOT_FOUND');
   }
 
+  const items = orderModel.findItemsByOrderId(order.id);
+  const itemsLines =
+    items.length > 0
+      ? `\nItems:\n${items.map((i) => `  - ${i.name} x${i.quantity} (₹${i.unit_price.toLocaleString('en-IN')})`).join('\n')}\n`
+      : '\n';
+
   return `
 ========================================
        NEXUS COMMERCE - RECEIPT
@@ -219,7 +320,7 @@ Order ID: ${order.razorpay_order_id}
 Payment ID: ${order.razorpay_payment_id || 'N/A'}
 Date: ${order.created_at}
 Status: ${order.status}
-
+${itemsLines}
 Amount Paid: ₹${(order.total_amount / 100).toLocaleString('en-IN')}
 
 Thank you for shopping with Nexus!
@@ -228,6 +329,8 @@ Thank you for shopping with Nexus!
 }
 
 module.exports = {
+  initSession,
+  ensureSession,
   getState,
   transition,
   resetSession,

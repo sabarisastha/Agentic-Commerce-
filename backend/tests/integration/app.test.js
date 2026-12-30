@@ -5,6 +5,7 @@ const app = require('../../src/app');
 const environment = require('../../src/config/environment');
 const cartService = require('../../src/services/cart.service');
 const orderService = require('../../src/services/order.service');
+const productModel = require('../../src/models/product.model');
 const paymentService = require('../../src/services/payment.service');
 const agentService = require('../../src/services/agent/agent.service');
 const { setupTestDb, teardownTestDb } = require('../helpers/testDb');
@@ -34,28 +35,39 @@ describe('Full App Integration (src/app.js)', () => {
     db = null;
   });
 
-  it('serves /health, checkout flow, and clean 400/404 handling', async () => {
+  it('enforces session/merchant auth, CORS origin, approval token, stock decrement, and clean 400/404 handling', async () => {
     const server = app.listen(0);
     const { port } = server.address();
     const base = `http://127.0.0.1:${port}`;
-    const sid = 'sess-e2e';
 
     try {
-      const health = await fetch(`${base}/health`);
+      const health = await fetch(`${base}/health`, {
+        headers: { Origin: environment.clientOrigin },
+      });
       assert.equal(health.status, 200);
-      assert.deepEqual(await health.json(), { status: 'ok' });
+      assert.equal(health.headers.get('access-control-allow-origin'), environment.clientOrigin);
+
+      const initRes = await fetch(`${base}/session/init`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const { sessionId: sid, sessionToken } = await initRes.json();
+      assert.ok(sid && sessionToken);
+
+      const headers = { 'Content-Type': 'application/json', 'x-session-token': sessionToken };
 
       cartService.addToCart(sid, 'LP01', 1);
-      const cartRes = await fetch(`${base}/session/${sid}/cart`);
+      const cartRes = await fetch(`${base}/session/${sid}/cart`, { headers });
       assert.equal(cartRes.status, 200);
       assert.equal((await cartRes.json()).total, 40000);
 
-      orderService.requestPaymentAuthorization(sid);
+      const authReq = orderService.requestPaymentAuthorization(sid);
 
       const authRes = await fetch(`${base}/session/${sid}/authorize`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        headers,
+        body: JSON.stringify({ approved: true, approval_token: authReq.approvalToken }),
       });
       assert.equal(authRes.status, 200);
       assert.equal((await authRes.json()).state, 'AUTHORIZED');
@@ -70,7 +82,7 @@ describe('Full App Integration (src/app.js)', () => {
 
       const verifyRes = await fetch(`${base}/session/${sid}/verify-payment`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           razorpay_order_id: created.order_id,
           razorpay_payment_id: 'pay_e2e_1',
@@ -78,20 +90,18 @@ describe('Full App Integration (src/app.js)', () => {
         }),
       });
       assert.equal(verifyRes.status, 200);
-      assert.deepEqual(await verifyRes.json(), { success: true, status: 'verified' });
+      assert.equal(productModel.findById('LP01').stock, 4);
 
-      const receiptRes = await fetch(`${base}/session/${sid}/receipt/${created.order_id}`);
-      assert.equal(receiptRes.status, 200);
-      assert.match(await receiptRes.text(), /order_e2e_1/);
-
-      const analyticsRes = await fetch(`${base}/merchant/analytics`);
+      const analyticsRes = await fetch(`${base}/merchant/analytics`, {
+        headers: { 'x-merchant-key': environment.merchantApiKey },
+      });
       const analytics = await analyticsRes.json();
-      assert.equal(analytics.metrics.aiAssistedRevenue, 40000);
+      assert.equal(analytics.metrics.totalCapturedRevenue, 40000);
       assert.equal(analytics.metrics.capturedOrdersCount, 1);
 
       const badJsonRes = await fetch(`${base}/chat/message/${sid}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: '{invalid-json',
       });
       assert.equal(badJsonRes.status, 400);

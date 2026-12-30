@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { X, FileText, RefreshCw, ChevronDown, ChevronRight } from 'lucide-react';
+import { API_BASE_URL } from '../config';
 
 type AuditEntry = {
   id: number;
@@ -49,7 +50,7 @@ function PayloadRow({ payload }: { payload: string }) {
   );
 }
 
-export function AuditTrailModal({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+export function AuditTrailModal({ sessionId, sessionToken, onClose }: { sessionId: string; sessionToken: string; onClose: () => void }) {
   const [logs, setLogs] = useState<AuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +60,9 @@ export function AuditTrailModal({ sessionId, onClose }: { sessionId: string; onC
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`http://localhost:3001/session/${sessionId}/audit`);
+      const res = await fetch(`${API_BASE_URL}/session/${sessionId}/audit`, {
+        headers: { 'x-session-token': sessionToken },
+      });
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       const data = await res.json();
       setLogs((data.logs || []).reverse()); // newest first

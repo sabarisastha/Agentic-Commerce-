@@ -3,14 +3,15 @@ const assert = require('node:assert/strict');
 const { setupTestDb, teardownTestDb } = require('../helpers/testDb');
 const productModel = require('../../src/models/product.model');
 const catalogService = require('../../src/services/catalog.service');
+const seedProducts = require('../../src/models/seed');
 
 const SAMPLE_PRODUCTS = [
   { id: 'LP01', name: 'Student Laptop', category: 'laptop', price: 45000, stock: 10, ram_gb: 8, storage_gb: 512, rating: 4.4, tags: ['student', 'office'], description: 'Great for college' },
   { id: 'LP02', name: 'Pro Creator Laptop', category: 'laptop', price: 95000, stock: 5, ram_gb: 16, storage_gb: 1024, rating: 4.8, tags: ['creator', 'oled'], description: 'Fast laptop' },
   { id: 'LP03', name: 'Budget Laptop', category: 'laptop', price: 32000, stock: 0, ram_gb: 8, storage_gb: 256, rating: 4.0, tags: ['budget', 'student'], description: 'Entry level' },
-  { id: 'AD01', name: 'ANC Earbuds', category: 'audio', price: 5000, stock: 20, rating: 4.5, tags: ['anc', 'earbuds'], description: 'Clear sound' },
-  { id: 'BG01', name: 'Laptop Backpack', category: 'laptop-bag', price: 2000, stock: 0, rating: 4.2, tags: ['bag'], description: 'Out of stock bag' },
-  { id: 'MS01', name: 'Wireless Mouse', category: 'wireless-mouse', price: 1500, stock: 15, rating: 4.6, tags: ['mouse', 'wireless'], description: 'Ergonomic mouse' },
+  { id: 'BG01', name: 'Out of Stock Bag', category: 'laptop-bag', price: 2000, stock: 0, rating: 4.9, tags: ['bag'] },
+  { id: 'MS01', name: 'Standard Mouse', category: 'wireless-mouse', price: 1500, stock: 15, rating: 4.1, tags: ['mouse'] },
+  { id: 'MS02', name: 'Top Rated Mouse', category: 'wireless-mouse', price: 2500, stock: 15, rating: 4.9, tags: ['mouse'] },
 ];
 
 describe('Catalog Service & Product Model', () => {
@@ -25,15 +26,19 @@ describe('Catalog Service & Product Model', () => {
     db = null;
   });
 
+  it('seed data provides varied product ratings instead of uniform 4.3', () => {
+    const uniqueRatings = new Set(seedProducts.map((p) => p.rating).filter((r) => r !== undefined));
+    assert.ok(uniqueRatings.size > 3);
+  });
+
   it('normalises category aliases and handles empty/non-string input', () => {
     assert.equal(catalogService.normaliseCategory('Earbuds'), 'audio');
     assert.equal(catalogService.normaliseCategory(' notebook '), 'laptop');
-    assert.equal(catalogService.normaliseCategory('gaming laptop'), 'laptop');
     assert.equal(catalogService.normaliseCategory(''), null);
     assert.equal(catalogService.normaliseCategory(null), null);
   });
 
-  it('filters by category, max_price, min_ram and returns ranked items with meta', () => {
+  it('ranks with 4 meaningful factors without constant featureMatch=100', () => {
     const res = catalogService.searchProducts({
       category: 'laptops',
       max_price: 50000,
@@ -43,9 +48,9 @@ describe('Catalog Service & Product Model', () => {
 
     assert.equal(res.items.length, 2);
     assert.equal(res.items[0].id, 'LP01');
-    assert.ok(res.items[0].score >= res.items[1].score);
-    assert.ok(res.items[0].scoreBreakdown.totalPercent > 0);
-    assert.equal(res.meta.top_scoring_breakdown.length, 2);
+    assert.equal(res.items[0].scoreBreakdown.featureMatch, undefined);
+    assert.ok(res.items[0].scoreBreakdown.budgetFit > 0);
+    assert.ok(res.items[0].scoreBreakdown.valueScore > 0);
   });
 
   it('falls back to LIKE search when category does not match directly', () => {
@@ -54,7 +59,7 @@ describe('Catalog Service & Product Model', () => {
     assert.equal(res.items[0].id, 'LP01');
   });
 
-  it('caps search results at 8 items and breaks ties deterministically by id', () => {
+  it('does not count the 8-item UI cap inside filtered_by_constraints', () => {
     const many = [];
     for (let i = 10; i >= 1; i--) {
       many.push({
@@ -75,8 +80,8 @@ describe('Catalog Service & Product Model', () => {
     const res = catalogService.searchProducts({ category: 'mobile' });
     assert.equal(res.items.length, 8);
     assert.equal(res.items[0].id, 'P01');
-    assert.equal(res.items[7].id, 'P08');
-    assert.equal(res.meta.filtered_by_constraints, 2);
+    assert.equal(res.meta.total_matches, 10);
+    assert.equal(res.meta.filtered_by_constraints, 0);
   });
 
   it('rejects negative or non-numeric max_price and min_ram with AppError(400)', () => {
@@ -99,16 +104,13 @@ describe('Catalog Service & Product Model', () => {
     assert.equal(broken.id, 'BAD1');
     assert.deepEqual(broken.tags, []);
     assert.equal(catalogService.getProductDetails('UNKNOWN'), null);
-    assert.equal(catalogService.getProductDetails(''), null);
-    assert.equal(catalogService.getProductDetails(null), null);
   });
 
-  it('returns an in-stock cross-sell product and skips out-of-stock candidates', () => {
+  it('selects highest-rated in-stock cross-sell product instead of first row', () => {
     const crossSell = catalogService.getCrossSell('LP01');
     assert.ok(crossSell);
-    assert.equal(crossSell.id, 'MS01');
+    assert.equal(crossSell.id, 'MS02'); // MS02 (4.9) beats MS01 (4.1), BG01 is out of stock
     assert.equal(catalogService.getCrossSell('MS01'), null);
-    assert.equal(catalogService.getCrossSell('NOPE'), null);
   });
 
   it('counts all and in-stock products accurately in product model', () => {

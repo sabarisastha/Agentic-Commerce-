@@ -8,6 +8,9 @@ const conversationModel = require('../../models/conversation.model');
 const MAX_HISTORY_MESSAGES = 10;
 const MAX_LOOP_ITERATIONS = 10;
 
+// Serializes concurrent runAgent calls per session so history & tool calls never overlap
+const sessionQueues = new Map();
+
 function parseToolCalls(rawToolCalls) {
   if (!rawToolCalls) return null;
   try {
@@ -38,8 +41,14 @@ function loadHistory(sessionId) {
 
 function trimHistory(history, maxMessages = MAX_HISTORY_MESSAGES) {
   const systemMessages = history.filter((m) => m.role === 'system');
-  const conversationMessages = history.filter((m) => m.role !== 'system');
-  return [...systemMessages, ...conversationMessages.slice(-maxMessages)];
+  const trimmed = history.filter((m) => m.role !== 'system').slice(-maxMessages);
+
+  // Drop orphaned leading tool messages so the LLM never receives tool results without their tool_calls
+  while (trimmed.length > 0 && trimmed[0].role === 'tool') {
+    trimmed.shift();
+  }
+
+  return [...systemMessages, ...trimmed];
 }
 
 function parseToolArguments(rawArgs) {
@@ -48,7 +57,7 @@ function parseToolArguments(rawArgs) {
   return JSON.parse(rawArgs);
 }
 
-async function runAgent(sessionId, userMessage) {
+async function executeAgentTurn(sessionId, userMessage) {
   try {
     let history = loadHistory(sessionId);
 
@@ -134,8 +143,24 @@ async function runAgent(sessionId, userMessage) {
     });
   } catch (error) {
     console.error('Agent error:', error);
-    emitEvent(sessionId, 'text', { text: `System Error: ${error.message}` });
+    emitEvent(sessionId, 'text', {
+      text: 'I ran into a temporary issue processing your request. Please try again in a moment.',
+    });
   }
+}
+
+function runAgent(sessionId, userMessage) {
+  const prev = sessionQueues.get(sessionId) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => executeAgentTurn(sessionId, userMessage));
+
+  sessionQueues.set(sessionId, next);
+  return next.finally(() => {
+    if (sessionQueues.get(sessionId) === next) {
+      sessionQueues.delete(sessionId);
+    }
+  });
 }
 
 module.exports = {

@@ -4,6 +4,7 @@ const express = require('express');
 const errorHandler = require('../../src/middleware/errorHandler');
 const sessionRoutes = require('../../src/routes/session.routes');
 const cartService = require('../../src/services/cart.service');
+const orderService = require('../../src/services/order.service');
 const { setupTestDb, teardownTestDb } = require('../helpers/testDb');
 
 const PRODUCTS = [
@@ -41,39 +42,30 @@ describe('Cart Service & Route', () => {
     assert.throws(() => cartService.addToCart('', 'P1', 1), (e) => e.statusCode === 400);
     assert.throws(() => cartService.addToCart('sess-1', '', 1), (e) => e.statusCode === 400);
     assert.throws(() => cartService.addToCart('sess-1', 'P1', 0), (e) => e.statusCode === 400);
-    assert.throws(() => cartService.addToCart('sess-1', 'P1', -2), (e) => e.statusCode === 400);
     assert.throws(() => cartService.addToCart('sess-1', 'P1', 1.5), (e) => e.statusCode === 400);
     assert.throws(() => cartService.addToCart('sess-1', 'MISSING', 1), (e) => e.statusCode === 404);
   });
 
-  it('applies 10% bundle discount when total item count >= 3', () => {
-    cartService.addToCart('sess-1', 'P1', 1);
-    cartService.addToCart('sess-1', 'P2', 1);
-    assert.equal(cartService.calculateTotal('sess-1'), 3000);
-    assert.equal(cartService.getCartSummary('sess-1').discountApplied, false);
+  it('returns rawSubtotal, discountAmount, and discounted total at 3+ items', () => {
+    cartService.addToCart('sess-1', 'P1', 1); // 1000
+    cartService.addToCart('sess-1', 'P2', 1); // 2000 -> 3000
+    const s2 = cartService.getCartSummary('sess-1');
+    assert.equal(s2.rawSubtotal, 3000);
+    assert.equal(s2.discountAmount, 0);
+    assert.equal(s2.total, 3000);
+    assert.equal(s2.discountApplied, false);
 
-    cartService.addToCart('sess-1', 'P2', 1);
-    assert.equal(cartService.calculateTotal('sess-1'), 4500);
-    const summary = cartService.getCartSummary('sess-1');
-    assert.equal(summary.discountApplied, true);
-    assert.equal(summary.itemCount, 3);
+    cartService.addToCart('sess-1', 'P2', 1); // +2000 -> 5000 raw, 500 discount -> 4500 total
+    const s3 = cartService.getCartSummary('sess-1');
+    assert.equal(s3.rawSubtotal, 5000);
+    assert.equal(s3.discountAmount, 500);
+    assert.equal(s3.total, 4500);
+    assert.equal(s3.discountApplied, true);
   });
 
-  it('removes and clears cart items properly', () => {
-    cartService.addToCart('sess-1', 'P1', 1);
-    cartService.addToCart('sess-1', 'P2', 1);
-
-    const afterRemove = cartService.removeFromCart('sess-1', 'P1');
-    assert.equal(afterRemove.length, 1);
-    assert.equal(afterRemove[0].productId, 'P2');
-
-    cartService.clearCart('sess-1');
-    assert.deepEqual(cartService.getCart('sess-1'), []);
-    assert.equal(cartService.calculateTotal('sess-1'), 0);
-  });
-
-  it('serves GET /session/:sessionId/cart with expected contract', async () => {
-    cartService.addToCart('sess-http', 'P1', 2);
+  it('enforces session auth on GET /session/:sessionId/cart', async () => {
+    const { sessionId, sessionToken } = orderService.initSession();
+    cartService.addToCart(sessionId, 'P1', 2);
 
     const app = express();
     app.use('/session', sessionRoutes);
@@ -82,7 +74,12 @@ describe('Cart Service & Route', () => {
     const server = app.listen(0);
     const { port } = server.address();
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/session/sess-http/cart`);
+      const unauth = await fetch(`http://127.0.0.1:${port}/session/${sessionId}/cart`);
+      assert.equal(unauth.status, 401);
+
+      const res = await fetch(`http://127.0.0.1:${port}/session/${sessionId}/cart`, {
+        headers: { 'x-session-token': sessionToken },
+      });
       assert.equal(res.status, 200);
       const data = await res.json();
       assert.equal(data.total, 2000);

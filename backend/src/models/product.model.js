@@ -68,10 +68,22 @@ function findFirstInStockByCategories(categories) {
 
   const placeholders = categories.map(() => '?').join(',');
   const row = getDb()
-    .prepare(`SELECT * FROM Product WHERE category IN (${placeholders}) AND stock > 0 LIMIT 1`)
+    .prepare(
+      `SELECT * FROM Product
+       WHERE category IN (${placeholders}) AND stock > 0
+       ORDER BY rating DESC, price ASC
+       LIMIT 1`
+    )
     .get(...categories);
 
   return mapProduct(row);
+}
+
+function decrementStock(productId, quantity) {
+  const result = getDb()
+    .prepare('UPDATE Product SET stock = stock - ? WHERE id = ? AND stock >= ?')
+    .run(quantity, productId, quantity);
+  return result.changes;
 }
 
 function countAll() {
@@ -89,6 +101,7 @@ module.exports = {
   findByKeywordFallback,
   findById,
   findFirstInStockByCategories,
+  decrementStock,
   countAll,
   countInStock,
 };

@@ -4,6 +4,12 @@ const orderService = require('../services/order.service');
 const paymentService = require('../services/payment.service');
 const agentService = require('../services/agent/agent.service');
 
+function initSession(req, res) {
+  const { sessionId, sessionToken } = req.body || {};
+  const result = orderService.initSession(sessionId, sessionToken);
+  res.json(result);
+}
+
 function getCart(req, res) {
   const { sessionId } = req.params;
   const cart = cartService.getCart(sessionId);
@@ -33,9 +39,12 @@ function getOrders(req, res) {
 
 function authorize(req, res) {
   const { sessionId } = req.params;
-  const { approved } = req.body || {};
+  const { approved, approval_token } = req.body || {};
 
-  const result = orderService.authorizeOrder(sessionId, { approved });
+  const result = orderService.authorizeOrder(sessionId, {
+    approved,
+    approvalToken: approval_token,
+  });
 
   const agentPrompt = result.approved
     ? 'User has approved the payment authorization. Please proceed with creating the payment.'
@@ -62,6 +71,25 @@ function verifyPayment(req, res) {
   res.json({ success: true, status: 'verified' });
 }
 
+function recordPaymentFailure(req, res) {
+  const { sessionId } = req.params;
+  const { razorpay_order_id, razorpay_payment_id, reason } = req.body || {};
+
+  const result = paymentService.recordPaymentFailure(sessionId, {
+    razorpay_order_id,
+    razorpay_payment_id,
+    reason,
+  });
+
+  res.json({ success: true, ...result });
+}
+
+function razorpayWebhook(req, res) {
+  const signature = req.get('x-razorpay-signature');
+  const result = paymentService.handleRazorpayWebhook(req.body, signature);
+  res.json({ received: true, ...result });
+}
+
 function reset(req, res) {
   const { sessionId } = req.params;
   orderService.resetSession(sessionId);
@@ -79,6 +107,7 @@ function getReceipt(req, res) {
 }
 
 module.exports = {
+  initSession,
   getCart,
   getState,
   getAuditLogs,
@@ -86,6 +115,8 @@ module.exports = {
   getOrders,
   authorize,
   verifyPayment,
+  recordPaymentFailure,
+  razorpayWebhook,
   reset,
   getReceipt,
 };

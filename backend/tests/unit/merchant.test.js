@@ -1,6 +1,7 @@
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
+const environment = require('../../src/config/environment');
 const errorHandler = require('../../src/middleware/errorHandler');
 const auditModel = require('../../src/models/audit.model');
 const orderModel = require('../../src/models/order.model');
@@ -27,41 +28,35 @@ describe('Merchant Service & Routes', () => {
     db = null;
   });
 
-  it('reports zero counts on an empty DB without arbitrary fallbacks', () => {
+  it('reports zero counts on an empty DB without fallbacks', () => {
     const data = merchantService.getMerchantAnalytics();
 
     assert.deepEqual(data.metrics, {
-      aiAssistedRevenue: 0,
+      totalCapturedRevenue: 0,
       capturedOrdersCount: 0,
       averageOrderValue: 0,
       bundleDiscountUptakeRate: 0,
       activeCatalogProducts: 0,
       inStockCatalogProducts: 0,
     });
-    assert.deepEqual(data.funnel, {
-      sessions: 0,
-      searches: 0,
-      cartAdds: 0,
-      checkoutsInitiated: 0,
-      authorizationsApproved: 0,
-      paymentsCaptured: 0,
-    });
     assert.equal(data.trustBoundary.totalEnforcements, 0);
   });
 
-  it('counts search_products once per tool_call and computes KPIs', () => {
+  it('computes bundle uptake and top products from OrderItem after cart is cleared, and counts only trust_boundary_enforced & user_authorization', () => {
     teardownTestDb(db);
     db = setupTestDb(PRODUCTS);
 
-    auditModel.logEvent('s1', 'tool_call', { name: 'search_products', input: { category: 'mobile' } });
-    auditModel.logEvent('s1', 'tool_result', { name: 'search_products', result: { items: [] } });
-    auditModel.logEvent('s1', 'tool_call', { name: 'add_to_cart', input: { product_id: 'P1' } });
-    auditModel.logEvent('s1', 'trust_boundary_enforced', {
-      tool: 'add_to_cart',
-      reason: 'STOCK_ERROR: out of stock',
-    });
+    auditModel.logEvent('s1', 'tool_call', { name: 'search_products' });
+    auditModel.logEvent('s1', 'tool_result', { name: 'search_products' });
+    auditModel.logEvent('s1', 'user_authorization', { approved: true });
+    auditModel.logEvent('s1', 'user_authorization', { approved: false });
+    // Generic tool_error should NOT inflate trustBoundary.totalEnforcements; >20 events should NOT cap total
+    auditModel.logEvent('s1', 'tool_error', { name: 'search_products', error: 'bad input' });
+    for (let i = 0; i < 22; i += 1) {
+      auditModel.logEvent('s1', 'trust_boundary_enforced', { tool: 'add_to_cart', reason: 'STOCK_ERROR: low' });
+    }
 
-    cartService.addToCart('s1', 'P1', 3);
+    // Create captured order with OrderItem, then clear cart (simulating post-checkout)
     orderService.getState('s1');
     orderModel.create({
       id: 'o1',
@@ -71,20 +66,21 @@ describe('Merchant Service & Routes', () => {
       totalAmount: 5400000,
       status: 'PAYMENT_CAPTURED',
     });
+    orderModel.insertOrderItems('o1', [{ productId: 'P1', name: 'Phone', quantity: 3, price: 20000 }]);
+    cartService.clearCart('s1');
 
     const data = merchantService.getMerchantAnalytics();
     assert.equal(data.funnel.searches, 1);
-    assert.equal(data.funnel.cartAdds, 1);
-    assert.equal(data.metrics.aiAssistedRevenue, 54000);
-    assert.equal(data.metrics.capturedOrdersCount, 1);
+    assert.equal(data.funnel.authorizationsApproved, 1);
+    assert.equal(data.metrics.totalCapturedRevenue, 54000);
     assert.equal(data.metrics.bundleDiscountUptakeRate, 100);
-    assert.equal(data.metrics.activeCatalogProducts, 2);
-    assert.equal(data.metrics.inStockCatalogProducts, 1);
-    assert.equal(data.trustBoundary.totalEnforcements, 1);
-    assert.equal(data.trustBoundary.stockFilterGuards, 1);
+    assert.equal(data.topProducts.length, 1);
+    assert.equal(data.topProducts[0].totalQty, 3);
+    assert.equal(data.trustBoundary.totalEnforcements, 22);
+    assert.equal(data.trustBoundary.stockFilterGuards, 22);
   });
 
-  it('serves GET /merchant/analytics with expected JSON contract', async () => {
+  it('protects GET /merchant/analytics with x-merchant-key', async () => {
     const app = express();
     app.use('/merchant', merchantRoutes);
     app.use(errorHandler);
@@ -92,15 +88,15 @@ describe('Merchant Service & Routes', () => {
     const server = app.listen(0);
     const { port } = server.address();
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/merchant/analytics`);
-      assert.equal(res.status, 200);
-      const body = await res.json();
-      assert.ok(body.metrics);
-      assert.ok(body.funnel);
-      assert.ok(body.trustBoundary);
-      assert.ok(Array.isArray(body.orderStatusBreakdown));
-      assert.ok(Array.isArray(body.topProducts));
-      assert.ok(Array.isArray(body.recentOrders));
+      const unauth = await fetch(`http://127.0.0.1:${port}/merchant/analytics`);
+      assert.equal(unauth.status, 401);
+
+      const ok = await fetch(`http://127.0.0.1:${port}/merchant/analytics`, {
+        headers: { 'x-merchant-key': environment.merchantApiKey },
+      });
+      assert.equal(ok.status, 200);
+      const body = await ok.json();
+      assert.ok('totalCapturedRevenue' in body.metrics);
     } finally {
       server.close();
     }

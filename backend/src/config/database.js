@@ -4,6 +4,13 @@ const productsSeed = require('../models/seed');
 
 let activeDb = null;
 
+function ensureColumn(db, tableName, columnName, columnDef) {
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  if (!cols.some((c) => c.name === columnName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef}`);
+  }
+}
+
 function initSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS Product (
@@ -34,6 +41,10 @@ function initSchema(db) {
     CREATE TABLE IF NOT EXISTS Session (
       id TEXT PRIMARY KEY,
       state TEXT NOT NULL,
+      session_token TEXT,
+      approved_total INTEGER,
+      approval_token TEXT,
+      checkout_key TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -48,6 +59,17 @@ function initSchema(db) {
       status TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (session_id) REFERENCES Session(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS OrderItem (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      unit_price INTEGER NOT NULL,
+      FOREIGN KEY (order_id) REFERENCES Orders(id),
+      FOREIGN KEY (product_id) REFERENCES Product(id)
     );
 
     CREATE TABLE IF NOT EXISTS AuditLog (
@@ -69,6 +91,12 @@ function initSchema(db) {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  // Safe migrations for existing catalog.db instances
+  ensureColumn(db, 'Session', 'session_token', 'TEXT');
+  ensureColumn(db, 'Session', 'approved_total', 'INTEGER');
+  ensureColumn(db, 'Session', 'approval_token', 'TEXT');
+  ensureColumn(db, 'Session', 'checkout_key', 'TEXT');
 }
 
 function seedProducts(db, products = productsSeed) {

@@ -17,9 +17,14 @@ function addClient(sessionId, res) {
   emitEvent(sessionId, 'status', { label: 'Connected', done: true });
 }
 
-function removeClient(sessionId) {
+function removeClient(sessionId, expectedRes = null) {
   const res = clients[sessionId];
   if (!res) return;
+
+  // If closing an older tab/connection, never close a newer active stream
+  if (expectedRes && res !== expectedRes) {
+    return;
+  }
 
   delete clients[sessionId];
   if (!res.writableEnded && !res.destroyed) {
@@ -42,7 +47,7 @@ function emitEvent(sessionId, type, data) {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   } catch (err) {
     console.error(`[SSE] Failed writing event "${type}" for session ${sessionId}:`, err.message);
-    removeClient(sessionId);
+    removeClient(sessionId, res);
   }
 }
 

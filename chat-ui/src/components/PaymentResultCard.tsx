@@ -7,7 +7,8 @@ export function PaymentResultCard({
   reason,
   onRetry,
   onModifyCart,
-  onVerify
+  onVerify,
+  onFailed
 }: {
   status: 'success' | 'failure' | 'pending_capture';
   orderRef?: string;
@@ -16,6 +17,7 @@ export function PaymentResultCard({
   onRetry?: () => void;
   onModifyCart?: () => void;
   onVerify?: (payload: any) => void;
+  onFailed?: (payload: any) => void;
 }) {
   const handlePayNow = () => {
     if (!window.Razorpay) {
@@ -50,6 +52,15 @@ export function PaymentResultCard({
     };
 
     const rzp = new window.Razorpay(options);
+    rzp.on('payment.failed', (response: any) => {
+      if (onFailed) {
+        onFailed({
+          razorpay_order_id: orderRef,
+          razorpay_payment_id: response?.error?.metadata?.payment_id,
+          reason: response?.error?.description || response?.error?.reason || 'Payment failed',
+        });
+      }
+    });
     rzp.open();
   };
 

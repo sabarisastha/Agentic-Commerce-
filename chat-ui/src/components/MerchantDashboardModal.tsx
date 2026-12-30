@@ -3,10 +3,11 @@ import {
   X, TrendingUp, DollarSign, ShoppingBag, ShieldCheck, 
   Users, RefreshCw, Award, Zap, CheckCircle2, ShieldAlert
 } from 'lucide-react';
+import { API_BASE_URL, MERCHANT_API_KEY } from '../config';
 
 interface MerchantAnalyticsData {
   metrics: {
-    aiAssistedRevenue: number;
+    totalCapturedRevenue: number;
     capturedOrdersCount: number;
     averageOrderValue: number;
     bundleDiscountUptakeRate: number;
@@ -68,12 +69,17 @@ export function MerchantDashboardModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchAnalytics = async () => {
+  const [merchantKey, setMerchantKey] = useState(() => MERCHANT_API_KEY || sessionStorage.getItem('nexus_merchant_key') || '');
+
+  const fetchAnalytics = async (keyOverride?: string) => {
+    const activeKey = keyOverride ?? merchantKey;
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('http://localhost:3001/merchant/analytics');
-      if (!res.ok) throw new Error(`Failed to fetch: ${res.statusText}`);
+      const res = await fetch(`${API_BASE_URL}/merchant/analytics`, {
+        headers: activeKey ? { 'x-merchant-key': activeKey } : {},
+      });
+      if (!res.ok) throw new Error(`Failed to fetch (${res.status}): ${res.statusText}`);
       const json = await res.json();
       setData(json);
     } catch (e: any) {
@@ -124,7 +130,7 @@ export function MerchantDashboardModal({
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={fetchAnalytics}
+              onClick={() => fetchAnalytics()}
               disabled={loading}
               className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 transition-colors disabled:opacity-50"
             >
@@ -143,21 +149,39 @@ export function MerchantDashboardModal({
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {error && (
-            <div className="p-3 bg-red-950/50 border border-red-800 text-red-300 rounded-xl text-xs">
-              {error}
+            <div className="p-3 bg-red-950/50 border border-red-800 text-red-300 rounded-xl text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span>{error}</span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  value={merchantKey}
+                  onChange={(e) => {
+                    setMerchantKey(e.target.value);
+                    sessionStorage.setItem('nexus_merchant_key', e.target.value);
+                  }}
+                  placeholder="Enter Merchant Key"
+                  className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                />
+                <button
+                  onClick={() => fetchAnalytics(merchantKey)}
+                  className="px-2.5 py-1 bg-emerald-600 text-white rounded text-xs font-semibold hover:bg-emerald-500"
+                >
+                  Unlock
+                </button>
+              </div>
             </div>
           )}
 
           {/* 4 KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Card 1: AI-Assisted Revenue */}
+            {/* Card 1: Total Captured Revenue */}
             <div className="bg-slate-800/60 border border-slate-700/60 p-4 rounded-xl shadow-sm">
               <div className="flex items-center justify-between text-slate-400 mb-2">
-                <span className="text-xs font-semibold uppercase tracking-wider">AI-Assisted Revenue</span>
+                <span className="text-xs font-semibold uppercase tracking-wider">Total Captured Revenue</span>
                 <DollarSign className="w-4 h-4 text-emerald-400" />
               </div>
               <div className="text-2xl font-bold text-white font-mono">
-                ₹{((m?.aiAssistedRevenue || 0)).toLocaleString('en-IN')}
+                ₹{((m?.totalCapturedRevenue || 0)).toLocaleString('en-IN')}
               </div>
               <div className="mt-1 text-[11px] text-emerald-400 flex items-center gap-1 font-medium">
                 <CheckCircle2 className="w-3 h-3" />
@@ -203,7 +227,7 @@ export function MerchantDashboardModal({
                 {tb?.totalEnforcements || 0}
               </div>
               <div className="mt-1 text-[11px] text-rose-400 flex items-center gap-1 font-medium">
-                <span>Zero unauthorized bypasses</span>
+                <span>State, stock & price checks</span>
               </div>
             </div>
           </div>

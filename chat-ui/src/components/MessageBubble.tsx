@@ -1,17 +1,16 @@
+import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { useMemo } from 'react';
 
-// Configure marked for clean output
 marked.setOptions({
-  breaks: true,   // newlines become <br>
-  gfm: true,      // GitHub-flavored markdown
+  breaks: true,
+  gfm: true,
 });
 
 export function MessageBubble({ content }: { content: string }) {
   const html = useMemo(() => {
-    // Convert markdown to HTML
     const raw = marked.parse(content) as string;
-    return raw;
+    return DOMPurify.sanitize(raw);
   }, [content]);
 
   return (

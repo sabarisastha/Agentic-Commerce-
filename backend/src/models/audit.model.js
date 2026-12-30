@@ -52,8 +52,26 @@ function countCheckoutsInitiated() {
 
 function countAuthApproved() {
   const row = getDb()
-    .prepare("SELECT COUNT(*) as cnt FROM AuditLog WHERE event_type = 'state_transition' AND payload LIKE '%AUTHORIZED%'")
+    .prepare(
+      "SELECT COUNT(*) as cnt FROM AuditLog WHERE event_type = 'user_authorization' AND payload LIKE '%\"approved\":true%'"
+    )
     .get();
+  return row ? row.cnt : 0;
+}
+
+function countTrustEnforcements() {
+  const row = getDb()
+    .prepare("SELECT COUNT(*) as cnt FROM AuditLog WHERE event_type = 'trust_boundary_enforced'")
+    .get();
+  return row ? row.cnt : 0;
+}
+
+function countTrustGuardsByPattern(pattern) {
+  const row = getDb()
+    .prepare(
+      "SELECT COUNT(*) as cnt FROM AuditLog WHERE event_type = 'trust_boundary_enforced' AND payload LIKE ?"
+    )
+    .get(`%${pattern}%`);
   return row ? row.cnt : 0;
 }
 
@@ -62,8 +80,8 @@ function findRecentTrustEvents(limit = 20) {
     .prepare(
       `SELECT event_type, payload, timestamp
        FROM AuditLog
-       WHERE event_type IN ('trust_boundary_enforced', 'tool_error', 'payment_failed')
-       ORDER BY timestamp DESC
+       WHERE event_type = 'trust_boundary_enforced'
+       ORDER BY timestamp DESC, id DESC
        LIMIT ?`
     )
     .all(limit);
@@ -76,5 +94,7 @@ module.exports = {
   countCartAdds,
   countCheckoutsInitiated,
   countAuthApproved,
+  countTrustEnforcements,
+  countTrustGuardsByPattern,
   findRecentTrustEvents,
 };

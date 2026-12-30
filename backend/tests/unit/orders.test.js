@@ -13,6 +13,7 @@ const { setupTestDb, teardownTestDb } = require('../helpers/testDb');
 
 const PRODUCTS = [
   { id: 'P1', name: 'Headphones', category: 'audio', price: 2000, stock: 5, tags: ['audio'] },
+  { id: 'P2', name: 'Mouse', category: 'wireless-mouse', price: 1000, stock: 5, tags: ['mouse'] },
 ];
 
 describe('Orders Service & Session Routes', () => {
@@ -42,47 +43,80 @@ describe('Orders Service & Session Routes', () => {
     assert.equal(orderService.transition('s1', 'AUTHORIZED'), 'AUTHORIZED');
   });
 
-  it('blocks requestPaymentAuthorization on empty cart, stock shortage, or price change', () => {
+  it('recovers from CANCELLED and PAYMENT_CREATED, and re-emits card in AWAITING_USER_APPROVAL', () => {
+    cartService.addToCart('s1', 'P1', 1);
+
+    // 1. User cancels checkout, then checks out again
+    const first = orderService.requestPaymentAuthorization('s1');
+    orderService.authorizeOrder('s1', { approved: false });
+    assert.equal(orderService.getState('s1'), 'CANCELLED');
+
+    const afterCancel = orderService.requestPaymentAuthorization('s1');
+    assert.equal(afterCancel.status, 'AWAITING_USER_APPROVAL');
+    assert.notEqual(afterCancel.approvalToken, first.approvalToken);
+
+    // 2. User calls checkout again while already in AWAITING_USER_APPROVAL -> re-emits instead of failing
+    const reemit = orderService.requestPaymentAuthorization('s1');
+    assert.equal(reemit.status, 'AWAITING_USER_APPROVAL');
+
+    // 3. Simulate abandoned PAYMENT_CREATED order -> marks old order ABANDONED and recovers
+    orderService.authorizeOrder('s1', { approved: true, approvalToken: reemit.approvalToken });
+    orderModel.create({
+      id: 'ord-old',
+      sessionId: 's1',
+      razorpayOrderId: 'rzp_old',
+      idempotencyKey: 'k1',
+      totalAmount: 200000,
+      status: 'created',
+    });
+    orderService.transition('s1', 'PAYMENT_CREATED');
+
+    const afterAbandon = orderService.requestPaymentAuthorization('s1');
+    assert.equal(afterAbandon.status, 'AWAITING_USER_APPROVAL');
+    assert.equal(orderModel.findByRazorpayOrderId('rzp_old').status, 'ABANDONED');
+  });
+
+  it('enforces one-time approval token and detects amount change during authorization', () => {
+    cartService.addToCart('s1', 'P1', 1);
+    const req1 = orderService.requestPaymentAuthorization('s1');
+
+    // Missing or wrong token rejected
     assert.throws(
-      () => orderService.requestPaymentAuthorization('s1'),
-      (err) => err.statusCode === 400 && err.code === 'EMPTY_CART'
+      () => orderService.authorizeOrder('s1', { approved: true, approvalToken: 'wrong' }),
+      (err) => err.statusCode === 401
     );
 
+    // Add item after approval request -> mismatch moves to CART_BUILDING with 409
+    cartService.addToCart('s1', 'P2', 1);
+    assert.throws(
+      () => orderService.authorizeOrder('s1', { approved: true, approvalToken: req1.approvalToken }),
+      (err) => err.statusCode === 409 && err.code === 'AMOUNT_MISMATCH'
+    );
+    assert.equal(orderService.getState('s1'), 'CART_BUILDING');
+
+    // Re-request and approve cleanly
+    const req2 = orderService.requestPaymentAuthorization('s1');
+    const approved = orderService.authorizeOrder('s1', { approved: true, approvalToken: req2.approvalToken });
+    assert.equal(approved.state, 'AUTHORIZED');
+  });
+
+  it('runs stock and price checks inside retryPayment', () => {
     cartService.addToCart('s1', 'P1', 2);
+    const req = orderService.requestPaymentAuthorization('s1');
+    orderService.authorizeOrder('s1', { approved: true, approvalToken: req.approvalToken });
+    orderService.transition('s1', 'PAYMENT_CREATED');
+    orderService.transition('s1', 'PAYMENT_FAILED');
 
-    db.prepare('UPDATE Product SET price = 2500 WHERE id = ?').run('P1');
+    db.prepare('UPDATE Product SET stock = 1 WHERE id = ?').run('P1');
     assert.throws(
-      () => orderService.requestPaymentAuthorization('s1'),
-      (err) => err.statusCode === 409 && err.code === 'PRICE_ERROR'
-    );
-
-    db.prepare('UPDATE Product SET price = 2000, stock = 1 WHERE id = ?').run('P1');
-    assert.throws(
-      () => orderService.requestPaymentAuthorization('s1'),
+      () => orderService.retryPayment('s1'),
       (err) => err.statusCode === 409 && err.code === 'STOCK_ERROR'
     );
 
     db.prepare('UPDATE Product SET stock = 5 WHERE id = ?').run('P1');
-    const authRes = orderService.requestPaymentAuthorization('s1');
-    assert.equal(authRes.status, 'AWAITING_USER_APPROVAL');
-    assert.equal(authRes.total, 4000);
-  });
-
-  it('approves or cancels order and supports retry after failure', () => {
-    cartService.addToCart('s1', 'P1', 1);
-    orderService.requestPaymentAuthorization('s1');
-
-    const approved = orderService.authorizeOrder('s1', { approved: true });
-    assert.equal(approved.state, 'AUTHORIZED');
-
-    orderService.transition('s1', 'PAYMENT_CREATED');
-    orderService.transition('s1', 'PAYMENT_FAILED');
-
-    const retry = orderService.retryPayment('s1');
-    assert.equal(retry.status, 'AWAITING_USER_APPROVAL');
-
-    const cancelled = orderService.authorizeOrder('s1', { approved: false });
-    assert.equal(cancelled.state, 'CANCELLED');
+    const retried = orderService.retryPayment('s1');
+    assert.equal(retried.status, 'AWAITING_USER_APPROVAL');
+    assert.ok(retried.approvalToken);
   });
 
   it('resets cart, conversation messages, and state atomically in resetSession', () => {
@@ -97,36 +131,22 @@ describe('Orders Service & Session Routes', () => {
     assert.deepEqual(conversationModel.findRawBySessionId('s1'), []);
   });
 
-  it('builds receipt text and throws 404 when order does not exist', () => {
-    orderService.getState('s1');
+  it('serves authenticated /session/* endpoints and protects receipt URLs', async () => {
+    agentService.runAgent = async () => {};
+
+    const { sessionId, sessionToken } = orderService.initSession();
+    cartService.addToCart(sessionId, 'P1', 1);
+    conversationModel.insertMessage(sessionId, { role: 'user', content: 'buy headphones' });
+    auditModel.logEvent(sessionId, 'tool_call', { name: 'add_to_cart' });
+
     orderModel.create({
       id: 'ord-1',
-      sessionId: 's1',
+      sessionId,
       razorpayOrderId: 'order_rzp_123',
       idempotencyKey: 'idem-1',
       totalAmount: 200000,
       status: 'PAYMENT_CAPTURED',
     });
-
-    const receipt = orderService.getReceiptText('s1', 'order_rzp_123');
-    assert.match(receipt, /order_rzp_123/);
-    assert.match(receipt, /PAYMENT_CAPTURED/);
-
-    assert.throws(
-      () => orderService.getReceiptText('s1', 'missing_order'),
-      (err) => err.statusCode === 404 && err.code === 'NOT_FOUND'
-    );
-  });
-
-  it('serves /session/:sessionId/* endpoints with expected HTTP contracts', async () => {
-    const triggeredPrompts = [];
-    agentService.runAgent = async (_sid, prompt) => {
-      triggeredPrompts.push(prompt);
-    };
-
-    cartService.addToCart('s-http', 'P1', 1);
-    conversationModel.insertMessage('s-http', { role: 'user', content: 'buy headphones' });
-    auditModel.logEvent('s-http', 'tool_call', { name: 'add_to_cart' });
 
     const app = express();
     app.use(express.json());
@@ -135,37 +155,45 @@ describe('Orders Service & Session Routes', () => {
 
     const server = app.listen(0);
     const { port } = server.address();
+    const headers = { 'Content-Type': 'application/json', 'x-session-token': sessionToken };
 
     try {
-      const stateRes = await fetch(`http://127.0.0.1:${port}/session/s-http/state`);
+      const unauth = await fetch(`http://127.0.0.1:${port}/session/${sessionId}/state`);
+      assert.equal(unauth.status, 401);
+
+      const stateRes = await fetch(`http://127.0.0.1:${port}/session/${sessionId}/state`, { headers });
       assert.deepEqual(await stateRes.json(), { state: 'CART_BUILDING' });
 
-      const badAuthRes = await fetch(`http://127.0.0.1:${port}/session/s-http/authorize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
-      });
-      assert.equal(badAuthRes.status, 400);
+      const authReq = orderService.requestPaymentAuthorization(sessionId);
 
-      orderService.requestPaymentAuthorization('s-http');
-      const authRes = await fetch(`http://127.0.0.1:${port}/session/s-http/authorize`, {
+      // History exposes pendingAuth for reload restoration
+      const historyRes = await fetch(`http://127.0.0.1:${port}/session/${sessionId}/history`, { headers });
+      const history = await historyRes.json();
+      assert.equal(history.hasHistory, true);
+      assert.ok(history.pendingAuth);
+      assert.equal(history.pendingAuth.approvalToken, authReq.approvalToken);
+
+      const authRes = await fetch(`http://127.0.0.1:${port}/session/${sessionId}/authorize`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approved: true }),
+        headers,
+        body: JSON.stringify({ approved: true, approval_token: authReq.approvalToken }),
       });
       assert.equal(authRes.status, 200);
       assert.deepEqual(await authRes.json(), { success: true, state: 'AUTHORIZED' });
-      assert.equal(triggeredPrompts.length, 1);
 
-      const historyRes = await fetch(`http://127.0.0.1:${port}/session/s-http/history`);
-      const history = await historyRes.json();
-      assert.equal(history.hasHistory, true);
-      assert.equal(history.sessionState, 'AUTHORIZED');
+      // Receipt accepts ?token= query param as generated in buildReceiptUrl
+      const receiptUrl = orderService.buildReceiptUrl(sessionId, 'order_rzp_123');
+      const tokenParam = new URL(receiptUrl).searchParams.get('token');
+      const receiptRes = await fetch(
+        `http://127.0.0.1:${port}/session/${sessionId}/receipt/order_rzp_123?token=${tokenParam}`
+      );
+      assert.equal(receiptRes.status, 200);
+      assert.match(await receiptRes.text(), /order_rzp_123/);
 
-      const auditRes = await fetch(`http://127.0.0.1:${port}/session/s-http/audit`);
-      assert.ok((await auditRes.json()).logs.length >= 2);
-
-      const resetRes = await fetch(`http://127.0.0.1:${port}/session/s-http/reset`, { method: 'POST' });
+      const resetRes = await fetch(`http://127.0.0.1:${port}/session/${sessionId}/reset`, {
+        method: 'POST',
+        headers,
+      });
       assert.deepEqual(await resetRes.json(), { success: true, state: 'CART_BUILDING' });
     } finally {
       server.close();

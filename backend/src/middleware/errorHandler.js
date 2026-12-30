@@ -8,11 +8,13 @@ function errorHandler(err, req, res, next) {
     console.error('[ERROR]', err);
   }
 
-  const response = {
-    error: err.message || 'Internal server error',
-  };
+  const message =
+    statusCode >= 500
+      ? 'Internal server error'
+      : err.message || 'Request failed';
 
-  if (err.code) {
+  const response = { error: message };
+  if (statusCode < 500 && err.code) {
     response.code = err.code;
   }
 

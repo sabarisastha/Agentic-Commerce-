@@ -1,7 +1,6 @@
 const sessionModel = require('../models/session.model');
 const auditModel = require('../models/audit.model');
 const productModel = require('../models/product.model');
-const cartModel = require('../models/cart.model');
 const orderModel = require('../models/order.model');
 
 function parseAuditDetail(rawPayload) {
@@ -14,22 +13,14 @@ function parseAuditDetail(rawPayload) {
 }
 
 function getTrustBoundaryStats() {
-  const trustEvents = auditModel.findRecentTrustEvents(20);
+  const recentEvents = auditModel.findRecentTrustEvents(20);
 
   return {
-    totalEnforcements: trustEvents.length,
-    stateGuards: trustEvents.filter(
-      (e) =>
-        e.payload &&
-        (e.payload.includes('AUTHORIZED') || e.payload.includes('state') || e.payload.includes('State'))
-    ).length,
-    stockFilterGuards: trustEvents.filter(
-      (e) => e.payload && (e.payload.includes('STOCK_ERROR') || e.payload.includes('stock'))
-    ).length,
-    priceIntegrityGuards: trustEvents.filter(
-      (e) => e.payload && (e.payload.includes('PRICE_ERROR') || e.payload.includes('price'))
-    ).length,
-    recentEvents: trustEvents.slice(0, 5).map((e) => ({
+    totalEnforcements: auditModel.countTrustEnforcements(),
+    stateGuards: auditModel.countTrustGuardsByPattern('state') + auditModel.countTrustGuardsByPattern('AUTHORIZED'),
+    stockFilterGuards: auditModel.countTrustGuardsByPattern('STOCK_ERROR'),
+    priceIntegrityGuards: auditModel.countTrustGuardsByPattern('PRICE_ERROR'),
+    recentEvents: recentEvents.slice(0, 5).map((e) => ({
       type: e.event_type,
       detail: parseAuditDetail(e.payload),
       timestamp: e.timestamp,
@@ -49,14 +40,13 @@ function getMerchantAnalytics() {
   const checkoutsCount = auditModel.countCheckoutsInitiated();
   const authApprovedCount = auditModel.countAuthApproved();
 
-  const totalCartSessions = cartModel.countDistinctSessions();
-  const multiItemSessions = cartModel.countSessionsWithMinItems(3);
+  const multiItemOrders = orderModel.countCapturedOrdersWithMinItems(3);
   const bundleUptakeRate =
-    totalCartSessions > 0 ? Math.round((multiItemSessions / totalCartSessions) * 100) : 0;
+    capturedCount > 0 ? Math.round((multiItemOrders / capturedCount) * 100) : 0;
 
   return {
     metrics: {
-      aiAssistedRevenue: totalRevenue,
+      totalCapturedRevenue: totalRevenue,
       capturedOrdersCount: capturedCount,
       averageOrderValue: aov,
       bundleDiscountUptakeRate: bundleUptakeRate,
@@ -73,7 +63,7 @@ function getMerchantAnalytics() {
     },
     trustBoundary: getTrustBoundaryStats(),
     orderStatusBreakdown: orderModel.getStatusBreakdown(),
-    topProducts: cartModel.findTopCartedProducts(6),
+    topProducts: orderModel.findTopPurchasedProducts(6),
     recentOrders: orderModel.findRecentOrders(10),
   };
 }

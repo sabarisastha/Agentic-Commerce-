@@ -53,11 +53,10 @@ const CATEGORY_ALIASES = {
 };
 
 const WEIGHTS = {
-  w1_budgetFit: 0.25,
-  w2_useCaseMatch: 0.25,
-  w3_valueScore: 0.20,
-  w4_featureMatch: 0.15,
-  w5_avgRating: 0.15,
+  w1_budgetFit: 0.30,
+  w2_useCaseMatch: 0.30,
+  w3_valueScore: 0.25,
+  w4_avgRating: 0.15,
 };
 
 const CROSS_SELL_MAP = {
@@ -108,7 +107,7 @@ function getSpecScore(product) {
 }
 
 function calculateMultiFactorScore(product, criteria, categoryMaxSpecPerRupee) {
-  const { max_price, keywords, min_ram } = criteria;
+  const { max_price, keywords } = criteria;
 
   let budgetFit = 1.0;
   if (max_price !== undefined && max_price > 0) {
@@ -124,21 +123,8 @@ function calculateMultiFactorScore(product, criteria, categoryMaxSpecPerRupee) {
   }
 
   const specPerRupee = getSpecScore(product) / (product.price || 1);
-  const valueScore = categoryMaxSpecPerRupee > 0
-    ? Math.min(1.0, specPerRupee / categoryMaxSpecPerRupee)
-    : 0.8;
-
-  let totalHardSpecs = 0;
-  let metHardSpecs = 0;
-  if (min_ram !== undefined) {
-    totalHardSpecs += 1;
-    if ((product.ram_gb || 0) >= min_ram) metHardSpecs += 1;
-  }
-  if (max_price !== undefined) {
-    totalHardSpecs += 1;
-    if (product.price <= max_price) metHardSpecs += 1;
-  }
-  const featureMatch = totalHardSpecs > 0 ? metHardSpecs / totalHardSpecs : 1.0;
+  const valueScore =
+    categoryMaxSpecPerRupee > 0 ? Math.min(1.0, specPerRupee / categoryMaxSpecPerRupee) : 0.8;
 
   const ratingVal = product.rating !== undefined && product.rating !== null ? product.rating : 4.3;
   const avgRating = Math.min(1.0, Math.max(0.0, ratingVal / 5.0));
@@ -148,8 +134,7 @@ function calculateMultiFactorScore(product, criteria, categoryMaxSpecPerRupee) {
       WEIGHTS.w1_budgetFit * budgetFit +
       WEIGHTS.w2_useCaseMatch * useCaseMatch +
       WEIGHTS.w3_valueScore * valueScore +
-      WEIGHTS.w4_featureMatch * featureMatch +
-      WEIGHTS.w5_avgRating * avgRating
+      WEIGHTS.w4_avgRating * avgRating
     ).toFixed(3)
   );
 
@@ -160,7 +145,6 @@ function calculateMultiFactorScore(product, criteria, categoryMaxSpecPerRupee) {
       budgetFit: Math.round(budgetFit * 100),
       useCaseMatch: Math.round(useCaseMatch * 100),
       valueScore: Math.round(valueScore * 100),
-      featureMatch: Math.round(featureMatch * 100),
       avgRating: Math.round(avgRating * 100),
       rating: ratingVal,
     },
@@ -201,7 +185,7 @@ function searchProducts(rawInput = {}) {
   for (const product of results) {
     const { totalScore, breakdown } = calculateMultiFactorScore(
       product,
-      { max_price: maxPrice, keywords: validKeywords, min_ram: minRam },
+      { max_price: maxPrice, keywords: validKeywords },
       maxSpecPerRupee
     );
     product.score = totalScore;
@@ -218,9 +202,10 @@ function searchProducts(rawInput = {}) {
   return {
     items: finalResults,
     meta: {
-      filtered_by_constraints: results.length - finalResults.length + filteredByKeywords,
+      filtered_by_constraints: filteredByKeywords,
+      total_matches: results.length,
       scoring_model:
-        'w1(0.25)*budgetFit + w2(0.25)*useCaseMatch + w3(0.20)*valueScore + w4(0.15)*featureMatch + w5(0.15)*avgRating',
+        'w1(0.30)*budgetFit + w2(0.30)*useCaseMatch + w3(0.25)*valueScore + w4(0.15)*avgRating',
       top_scoring_breakdown: finalResults.slice(0, 3).map((item) => ({
         id: item.id,
         name: item.name,
